@@ -1,6 +1,7 @@
 """
 Flask API Server for LinkedIn Automation Bot
-Handles profile management and bot execution with authentication, CORS, and graceful shutdown.
+Handles profile management, bot execution, PIN-based token authentication,
+rate-limiting, CORS, and graceful shutdown.
 """
 
 import json
@@ -8,6 +9,10 @@ import os
 import sys
 import uuid
 import signal
+import base64
+import hashlib
+import hmac
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -24,11 +29,13 @@ load_dotenv()
 PORT = int(os.environ.get("PORT", 5001))
 HOST = os.environ.get("HOST", "127.0.0.1")
 API_KEY = os.environ.get("API_KEY", "").strip()
+APP_PIN_HASH = os.environ.get("APP_PIN_HASH", "").strip()
+APP_SECRET = os.environ.get("APP_SECRET", "").strip()
 raw_origins = os.environ.get("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").strip()
 ALLOWED_ORIGINS = [o.strip() for o in raw_origins.split(",") if o.strip()]
 
-if not API_KEY:
-    print("❌ FATAL: API_KEY environment variable is not set. Refusing to start.", file=sys.stderr)
+if not APP_PIN_HASH or not APP_SECRET:
+    print("❌ FATAL: APP_PIN_HASH and APP_SECRET must be configured in .env. Run set_pin.py first.", file=sys.stderr)
     sys.exit(1)
 
 app = Flask(__name__)
@@ -38,7 +45,7 @@ CORS(
     app,
     resources={r"/*": {"origins": ALLOWED_ORIGINS if "*" not in ALLOWED_ORIGINS else "*"}},
     supports_credentials=True,
-    allow_headers=["Content-Type", "X-API-Key", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key"],
     methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]
 )
 
@@ -54,6 +61,111 @@ os.makedirs(UPLOADS_DIR, exist_ok=True)
 active_sessions = {}
 active_bot_instance = None
 session_lock = threading.Lock()
+
+# Rate limiting for PIN authentication
+rate_limit_lock = threading.Lock()
+failed_attempts = {}  # ip -> {"count": int, "lockout_until": float, "lockout_level": int}
+
+
+# ─── Security & Token Helpers ────────────────────────────────────────────────
+
+def get_client_ip() -> str:
+    """Extract real client IP, prioritizing X-Forwarded-For when behind Tailscale Funnel/proxy."""
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.remote_addr or "127.0.0.1"
+
+
+def verify_pin(pin: str, stored_hash: str) -> bool:
+    """Verify 5-digit PIN against stored salted PBKDF2 hash using constant-time comparison."""
+    if not (pin.isdigit() and len(pin) == 5):
+        return False
+    if not stored_hash or not stored_hash.startswith("pbkdf2:sha256:"):
+        return False
+    try:
+        header, salt, hash_hex = stored_hash.split("$")
+        iterations = int(header.split(":")[-1])
+        calculated = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt.encode("utf-8"), iterations).hex()
+        return hmac.compare_digest(calculated, hash_hex)
+    except Exception:
+        return False
+
+
+def generate_auth_token(secret: str, hours: int = 12) -> str:
+    """Generate a signed HMAC-SHA256 session token with expiration."""
+    exp = int(time.time()) + (hours * 3600)
+    nonce = secrets.token_hex(8)
+    payload_dict = {"exp": exp, "nonce": nonce}
+    payload_json = json.dumps(payload_dict, separators=(",", ":"))
+    payload_b64 = base64.urlsafe_b64encode(payload_json.encode("utf-8")).decode("utf-8").rstrip("=")
+    sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{sig}"
+
+
+def verify_auth_token(token: str, secret: str) -> bool:
+    """Verify signed token signature and expiration timestamp in constant time."""
+    if not token or "." not in token:
+        return False
+    parts = token.split(".", 1)
+    if len(parts) != 2:
+        return False
+    payload_b64, sig = parts
+    expected_sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return False
+    try:
+        padding = 4 - (len(payload_b64) % 4)
+        if padding != 4:
+            payload_b64 += "=" * padding
+        payload_json = base64.urlsafe_b64decode(payload_b64.encode("utf-8")).decode("utf-8")
+        payload = json.loads(payload_json)
+        if time.time() > payload.get("exp", 0):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def check_rate_limit(ip: str) -> int:
+    """Returns seconds remaining if currently locked out, 0 otherwise."""
+    now = time.time()
+    with rate_limit_lock:
+        data = failed_attempts.get(ip)
+        if not data:
+            return 0
+        if now < data.get("lockout_until", 0):
+            return max(1, int(data["lockout_until"] - now))
+    return 0
+
+
+def record_failed_attempt(ip: str) -> dict:
+    """Record a failed login attempt with artificial delay and progressive lockout."""
+    now = time.time()
+    time.sleep(1)  # ~1 second delay on failed attempt
+    with rate_limit_lock:
+        data = failed_attempts.get(ip, {"count": 0, "lockout_level": 0, "lockout_until": 0})
+        data["count"] += 1
+        print(f"[{datetime.now().isoformat()}] Failed PIN attempt from IP {ip} ({data['count']}/5)", file=sys.stderr)
+        if data["count"] >= 5:
+            # Lockout: 15 min base (900s), doubling up to 24 hours (86400s)
+            duration = min(86400, 900 * (2 ** data["lockout_level"]))
+            data["lockout_until"] = now + duration
+            data["lockout_level"] += 1
+            data["count"] = 0
+            failed_attempts[ip] = data
+            print(f"[{datetime.now().isoformat()}] IP {ip} locked out for {int(duration)} seconds.", file=sys.stderr)
+            return {"locked": True, "seconds": int(duration), "attempts_left": 0}
+        else:
+            failed_attempts[ip] = data
+            return {"locked": False, "seconds": 0, "attempts_left": 5 - data["count"]}
+
+
+def record_successful_login(ip: str):
+    """Clear rate limiting counter on successful authentication."""
+    with rate_limit_lock:
+        if ip in failed_attempts:
+            del failed_attempts[ip]
 
 
 def mask_profile(p: dict) -> dict:
@@ -101,7 +213,7 @@ def save_session(session_id, data):
             print(f"Error saving session {session_id}: {e}", file=sys.stderr)
 
 
-# ---- Authentication & Security Hooks ----
+# ─── Authentication & Security Hooks ─────────────────────────────────────────
 
 @app.before_request
 def authenticate_request():
@@ -109,21 +221,100 @@ def authenticate_request():
     if request.method == "OPTIONS":
         return None
 
-    # Unauthenticated health check
+    # Unauthenticated endpoints
     if request.path == "/health":
+        return None
+
+    if request.path == "/api/auth/login":
         return None
 
     # Static assets / root
     if not request.path.startswith("/api/"):
         return None
 
-    # Check X-API-Key header for all /api routes
-    client_key = request.headers.get("X-API-Key", "").strip()
-    if not client_key or client_key != API_KEY:
-        return jsonify({"error": "Unauthorized: Missing or invalid X-API-Key"}), 401
+    # Require Authorization: Bearer <token>
+    auth_header = request.headers.get("Authorization", "")
+    token = ""
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+
+    if token and verify_auth_token(token, APP_SECRET):
+        return None
+
+    # Fallback to API_KEY if provided (for local testing/CLI scripts)
+    api_key_header = request.headers.get("X-API-Key", "").strip()
+    if api_key_header and API_KEY and api_key_header == API_KEY:
+        return None
+
+    return jsonify({"error": "Unauthorized: Missing or invalid token"}), 401
 
 
-# ---- Health Endpoint ----
+# ─── Auth Endpoints ──────────────────────────────────────────────────────────
+
+@app.route("/api/auth/login", methods=["POST"])
+def auth_login():
+    ip = get_client_ip()
+
+    # Check if currently locked out
+    remaining = check_rate_limit(ip)
+    if remaining > 0:
+        resp = jsonify({
+            "error": f"Too many failed attempts. Try again in {remaining} seconds.",
+            "retry_after": remaining
+        })
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(remaining)
+        return resp
+
+    data = request.get_json(force=True, silent=True) or {}
+    pin = str(data.get("pin", "")).strip()
+
+    # Only accept exactly 5 digits
+    if not (pin.isdigit() and len(pin) == 5):
+        res = record_failed_attempt(ip)
+        if res["locked"]:
+            resp = jsonify({
+                "error": f"Too many failed attempts. Locked out for {res['seconds']} seconds.",
+                "retry_after": res["seconds"]
+            })
+            resp.status_code = 429
+            resp.headers["Retry-After"] = str(res["seconds"])
+            return resp
+        return jsonify({"error": "Invalid PIN", "attempts_left": res["attempts_left"]}), 401
+
+    if not verify_pin(pin, APP_PIN_HASH):
+        res = record_failed_attempt(ip)
+        if res["locked"]:
+            resp = jsonify({
+                "error": f"Too many failed attempts. Locked out for {res['seconds']} seconds.",
+                "retry_after": res["seconds"]
+            })
+            resp.status_code = 429
+            resp.headers["Retry-After"] = str(res["seconds"])
+            return resp
+        return jsonify({"error": "Invalid PIN", "attempts_left": res["attempts_left"]}), 401
+
+    # Authentication successful
+    record_successful_login(ip)
+    token = generate_auth_token(APP_SECRET, hours=12)
+    return jsonify({
+        "success": True,
+        "token": token,
+        "expires_in": 12 * 3600
+    })
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def auth_logout():
+    return jsonify({"success": True, "message": "Logged out"})
+
+
+@app.route("/api/auth/check", methods=["GET"])
+def auth_check():
+    return jsonify({"valid": True})
+
+
+# ─── Health Endpoint ─────────────────────────────────────────────────────────
 
 @app.route("/health", methods=["GET"])
 def health_check():
@@ -135,7 +326,7 @@ def health_check():
     })
 
 
-# ---- Profile Endpoints ----
+# ─── Profile Endpoints ───────────────────────────────────────────────────────
 
 @app.route("/api/profiles", methods=["GET"])
 def get_profiles():
@@ -160,7 +351,6 @@ def update_profile(profile_id):
     profiles = load_profiles()
     for i, p in enumerate(profiles):
         if p.get("id") == profile_id:
-            # If incoming password is empty or masked, retain existing password
             incoming_pw = data.get("password")
             if not incoming_pw or incoming_pw == "••••••••":
                 data["password"] = p.get("password", "")
@@ -204,7 +394,7 @@ def upload_resume(profile_id):
     return jsonify({"success": True, "resume_path": filepath, "resume_name": file.filename})
 
 
-# ---- Bot Execution & Control Endpoints ----
+# ─── Bot Execution & Control Endpoints ───────────────────────────────────────
 
 @app.route("/api/start-bot", methods=["POST"])
 def start_bot():
@@ -355,7 +545,7 @@ def get_session_logs(session_id):
     return jsonify(session.get("logs", []))
 
 
-# ---- Static Frontend Serving (local fallback) ----
+# ─── Static Frontend Serving (local fallback) ────────────────────────────────
 
 @app.route("/", defaults={"path": ""})
 @app.route("/<path:path>")
@@ -368,7 +558,7 @@ def serve_ui(path):
     return jsonify({"status": "LinkedIn Bot API Running"})
 
 
-# ---- Graceful Shutdown Handlers ----
+# ─── Graceful Shutdown Handlers ──────────────────────────────────────────────
 
 def handle_shutdown(signum, frame):
     global active_bot_instance
@@ -388,6 +578,6 @@ signal.signal(signal.SIGINT, handle_shutdown)
 
 if __name__ == "__main__":
     print(f"🚀 LinkedIn Automation API running on http://{HOST}:{PORT}")
-    print(f"🔒 API Authentication enabled (X-API-Key required for /api routes)")
+    print(f"🔒 PIN & Token Authentication enabled")
     print(f"🌐 Allowed CORS Origins: {ALLOWED_ORIGINS}")
     app.run(debug=False, host=HOST, port=PORT)

@@ -4,10 +4,4 @@ cd "$DIR"
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-if [ -f ".env" ]; then
-    set -a
-    source .env
-    set +a
-fi
-
 exec /usr/bin/caffeinate -i .venv/bin/python3 server.py

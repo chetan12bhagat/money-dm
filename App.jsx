@@ -25,6 +25,9 @@ const Icon = ({ name, size = 18, className = "" }) => {
     layers: <><polygon points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" /></>,
     award: <><circle cx="12" cy="8" r="6" /><path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11" /></>,
     "alert-triangle": <><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></>,
+    lock: <><rect x="3" y="11" width="18" height="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></>,
+    unlock: <><rect x="3" y="11" width="18" height="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 9.9-1" /></>,
+    backspace: <><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z" /><line x1="18" y1="9" x2="12" y2="15" /><line x1="12" y1="9" x2="18" y2="15" /></>,
   };
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
@@ -37,37 +40,51 @@ const Icon = ({ name, size = 18, className = "" }) => {
 
 // ─── API Client ───────────────────────────────────────────────────────────────
 const RAW_API_URL = (import.meta.env?.VITE_API_URL || "").trim() || "http://localhost:5001";
-const VITE_API_KEY = (import.meta.env?.VITE_API_KEY || "").trim();
 
 // Normalize URL: ensure it points to /api without double slashes
 const API_BASE = RAW_API_URL.replace(/\/+$/, "") + (RAW_API_URL.endsWith("/api") ? "" : "/api");
+
+const getAuthToken = () => sessionStorage.getItem("auth_token") || "";
+const setAuthToken = (token) => {
+  if (token) sessionStorage.setItem("auth_token", token);
+  else sessionStorage.removeItem("auth_token");
+};
 
 const request = async (endpoint, options = {}) => {
   const url = `${API_BASE}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
   const headers = { ...(options.headers || {}) };
 
-  if (VITE_API_KEY) {
-    headers["X-API-Key"] = VITE_API_KEY;
+  const token = getAuthToken();
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
   }
 
   try {
     const res = await fetch(url, { ...options, headers });
-    if (res.status === 401) {
-      const errEvt = new CustomEvent("api-error", {
+    if (res.status === 401 && !endpoint.includes("/auth/login")) {
+      setAuthToken(null);
+      const errEvt = new CustomEvent("auth-unauthorized", {
         detail: {
           status: 401,
-          message: "Unauthorized (401): Invalid or missing X-API-Key. Please check VITE_API_KEY."
+          message: "Unauthorized: Session expired or invalid. Please re-enter your PIN."
         }
       });
       window.dispatchEvent(errEvt);
-      throw new Error("Unauthorized: Invalid API Key");
+      const err = new Error("Unauthorized: Session expired");
+      err.status = 401;
+      throw err;
     }
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       const msg = errData.error || `HTTP ${res.status}: ${res.statusText}`;
-      const errEvt = new CustomEvent("api-error", { detail: { status: res.status, message: msg } });
-      window.dispatchEvent(errEvt);
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      err.data = errData;
+      if (!endpoint.includes("/auth/login")) {
+        const errEvt = new CustomEvent("api-error", { detail: { status: res.status, message: msg } });
+        window.dispatchEvent(errEvt);
+      }
+      throw err;
     }
     return await res.json();
   } catch (err) {
@@ -85,6 +102,13 @@ const request = async (endpoint, options = {}) => {
 };
 
 const api = {
+  login: (pin) => request("/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pin })
+  }),
+  logout: () => request("/auth/logout", { method: "POST" }),
+  checkAuth: () => request("/auth/check"),
   getProfiles: () => request("/profiles"),
   createProfile: (data) => request("/profiles", {
     method: "POST",
@@ -643,9 +667,226 @@ const SessionMonitor = ({ sessionId, onClose }) => {
   );
 };
 
+// ─── Lock Screen Component ────────────────────────────────────────────────────
+
+const LockScreen = ({ onAuthenticated }) => {
+  const [pin, setPin] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+  const [isShaking, setIsShaking] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+
+  // Lockout countdown timer
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const interval = setInterval(() => {
+      setLockoutSeconds((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          setErrorMsg("");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [lockoutSeconds]);
+
+  const handleSubmit = useCallback(async (pinToSubmit) => {
+    if (isSubmitting || lockoutSeconds > 0) return;
+    setIsSubmitting(true);
+    setErrorMsg("");
+    try {
+      const res = await api.login(pinToSubmit);
+      if (res.token) {
+        setAuthToken(res.token);
+        onAuthenticated();
+      }
+    } catch (err) {
+      setIsShaking(true);
+      setTimeout(() => setIsShaking(false), 450);
+      setPin("");
+      if (err.status === 429) {
+        const retry = err.data?.retry_after || 900;
+        setLockoutSeconds(retry);
+        setErrorMsg(`Too many failed attempts. Locked out for ${retry}s.`);
+      } else {
+        const attemptsLeft = err.data?.attempts_left;
+        if (attemptsLeft !== undefined) {
+          setErrorMsg(`Incorrect PIN. ${attemptsLeft} ${attemptsLeft === 1 ? "attempt" : "attempts"} remaining.`);
+        } else {
+          setErrorMsg(err.message || "Incorrect PIN. Please try again.");
+        }
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [isSubmitting, lockoutSeconds, onAuthenticated]);
+
+  const handleDigit = useCallback((digit) => {
+    if (isSubmitting || lockoutSeconds > 0) return;
+    setPin((prev) => {
+      if (prev.length >= 5) return prev;
+      const nextPin = prev + digit;
+      if (nextPin.length === 5) {
+        setTimeout(() => handleSubmit(nextPin), 50);
+      }
+      return nextPin;
+    });
+    setErrorMsg("");
+  }, [isSubmitting, lockoutSeconds, handleSubmit]);
+
+  const handleBackspace = useCallback(() => {
+    if (isSubmitting || lockoutSeconds > 0) return;
+    setPin((prev) => prev.slice(0, -1));
+    setErrorMsg("");
+  }, [isSubmitting, lockoutSeconds]);
+
+  const handleClear = useCallback(() => {
+    if (isSubmitting || lockoutSeconds > 0) return;
+    setPin("");
+    setErrorMsg("");
+  }, [isSubmitting, lockoutSeconds]);
+
+  // Physical keyboard support
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (lockoutSeconds > 0 || isSubmitting) return;
+      if (e.key >= "0" && e.key <= "9") {
+        e.preventDefault();
+        handleDigit(e.key);
+      } else if (e.key === "Backspace") {
+        e.preventDefault();
+        handleBackspace();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        handleClear();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleDigit, handleBackspace, handleClear, lockoutSeconds, isSubmitting]);
+
+  return (
+    <div className="min-h-screen bg-cream-100 text-charcoal-900 flex items-center justify-center p-4 relative overflow-hidden" style={{ fontFamily: "'DM Sans', 'Inter', sans-serif" }}>
+      <style>{`
+        @keyframes shake {
+          0%, 100% { transform: translateX(0); }
+          20%, 60% { transform: translateX(-8px); }
+          40%, 80% { transform: translateX(8px); }
+        }
+        .animate-shake {
+          animation: shake 0.4s ease-in-out;
+        }
+      `}</style>
+
+      {/* Ambient background blur */}
+      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+        <div className="absolute top-1/4 left-1/3 w-[500px] h-[500px] bg-rose-soft/60 rounded-full blur-3xl pointer-events-none -z-10" />
+        <div className="absolute bottom-1/4 right-1/4 w-[400px] h-[400px] bg-burgundy-100/70 rounded-full blur-3xl pointer-events-none -z-10" />
+      </div>
+
+      {/* Card */}
+      <div className={`w-full max-w-sm bg-white/90 backdrop-blur-md border border-cream-300/80 rounded-3xl p-8 shadow-xl relative z-10 transition-transform ${isShaking ? "animate-shake" : ""}`}>
+        {/* Top Header */}
+        <div className="flex flex-col items-center text-center mb-6">
+          <div className="w-14 h-14 rounded-2xl bg-burgundy-700 text-white flex items-center justify-center shadow-lg shadow-burgundy-700/25 mb-4">
+            <Icon name="lock" size={26} />
+          </div>
+          <h2 className="text-xl font-bold tracking-tight text-charcoal-900">LinkedInAuto</h2>
+          <p className="text-xs text-charcoal-500 mt-1">Enter your 5-digit PIN to unlock</p>
+        </div>
+
+        {/* 5-Dot Indicator */}
+        <div className="flex justify-center items-center gap-3.5 my-6">
+          {[0, 1, 2, 3, 4].map((idx) => {
+            const filled = idx < pin.length;
+            return (
+              <div
+                key={idx}
+                className={`w-3.5 h-3.5 rounded-full transition-all duration-200 ${
+                  filled
+                    ? "bg-burgundy-700 scale-110 shadow-sm shadow-burgundy-700/40"
+                    : "bg-cream-200 border border-cream-300"
+                } ${isSubmitting ? "animate-pulse" : ""}`}
+              />
+            );
+          })}
+        </div>
+
+        {/* Error or Lockout message */}
+        <div className="min-h-[28px] mb-4 text-center flex items-center justify-center">
+          {lockoutSeconds > 0 ? (
+            <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 py-1.5 px-3 rounded-xl flex items-center justify-center gap-1.5 shadow-xs">
+              <Icon name="clock" size={13} />
+              <span>Locked out. Retry in {lockoutSeconds}s</span>
+            </div>
+          ) : errorMsg ? (
+            <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 py-1.5 px-3 rounded-xl shadow-xs">
+              {errorMsg}
+            </div>
+          ) : isSubmitting ? (
+            <div className="text-xs font-medium text-charcoal-500 animate-pulse">Verifying PIN...</div>
+          ) : null}
+        </div>
+
+        {/* Numeric Keypad */}
+        <div className="grid grid-cols-3 gap-3">
+          {["1", "2", "3", "4", "5", "6", "7", "8", "9", "clear", "0", "backspace"].map((key) => {
+            if (key === "clear") {
+              return (
+                <button
+                  key="clear"
+                  type="button"
+                  onClick={handleClear}
+                  disabled={lockoutSeconds > 0 || isSubmitting || pin.length === 0}
+                  className="h-14 rounded-2xl text-xs font-semibold text-charcoal-500 hover:text-charcoal-800 hover:bg-cream-200/60 active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center"
+                >
+                  Clear
+                </button>
+              );
+            }
+            if (key === "backspace") {
+              return (
+                <button
+                  key="backspace"
+                  type="button"
+                  onClick={handleBackspace}
+                  disabled={lockoutSeconds > 0 || isSubmitting || pin.length === 0}
+                  className="h-14 rounded-2xl text-charcoal-700 hover:text-burgundy-700 hover:bg-cream-200/70 active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center"
+                >
+                  <Icon name="backspace" size={20} />
+                </button>
+              );
+            }
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => handleDigit(key)}
+                disabled={lockoutSeconds > 0 || isSubmitting}
+                className="h-14 rounded-2xl bg-cream-50/80 hover:bg-cream-200/80 border border-cream-300/60 text-xl font-semibold text-charcoal-800 active:scale-95 hover:border-burgundy-300 transition-all shadow-xs disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center"
+              >
+                {key}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-6 text-center">
+          <span className="text-[11px] text-charcoal-400 font-mono">Keypad or Physical Keyboard</span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 // ─── Main App ─────────────────────────────────────────────────────────────────
 
 export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authChecking, setAuthChecking] = useState(true);
+
   const [tab, setTab] = useState("launch");
   const [profiles, setProfiles] = useState([]);
   const [sessions, setSessions] = useState([]);
@@ -695,15 +936,91 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    loadProfiles();
-    loadSessions();
+    const token = getAuthToken();
+    if (!token) {
+      setAuthChecking(false);
+      setIsAuthenticated(false);
+      return;
+    }
+
+    api.checkAuth()
+      .then(() => {
+        setIsAuthenticated(true);
+      })
+      .catch(() => {
+        setAuthToken(null);
+        setIsAuthenticated(false);
+      })
+      .finally(() => {
+        setAuthChecking(false);
+      });
   }, []);
+
+  useEffect(() => {
+    const handleAuthUnauthorized = () => {
+      setAuthToken(null);
+      setIsAuthenticated(false);
+    };
+    window.addEventListener("auth-unauthorized", handleAuthUnauthorized);
+    return () => window.removeEventListener("auth-unauthorized", handleAuthUnauthorized);
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    let timeoutId;
+    const INACTIVITY_MS = 15 * 60 * 1000;
+
+    const resetTimer = () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => {
+        setAuthToken(null);
+        setIsAuthenticated(false);
+      }, INACTIVITY_MS);
+    };
+
+    const events = ["mousemove", "keydown", "touchstart", "scroll", "click"];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadProfiles();
+      loadSessions();
+    }
+  }, [isAuthenticated, loadProfiles, loadSessions]);
+
+  const handleLock = async () => {
+    try {
+      await api.logout();
+    } catch {}
+    setAuthToken(null);
+    setIsAuthenticated(false);
+  };
 
   const tabs = [
     { id: "launch", label: "Launch Bot", icon: "zap" },
     { id: "profiles", label: "Profiles", icon: "user" },
     { id: "history", label: "History", icon: "activity" },
   ];
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-cream-100 flex items-center justify-center">
+        <div className="w-8 h-8 border-2 border-burgundy-700 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <LockScreen onAuthenticated={() => setIsAuthenticated(true)} />;
+  }
 
   return (
     <div className="min-h-screen bg-cream-100 text-charcoal-900 selection:bg-burgundy-700 selection:text-white" style={{ fontFamily: "'DM Sans', 'Inter', sans-serif" }}>
@@ -738,6 +1055,14 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              onClick={handleLock}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-cream-300 bg-white/80 hover:bg-cream-200/80 text-charcoal-700 hover:text-burgundy-700 transition-all cursor-pointer shadow-xs"
+              title="Lock application"
+            >
+              <Icon name="lock" size={13} />
+              <span>Lock</span>
+            </button>
             <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border ${backendOk === true ? "bg-emerald-50 border-emerald-200 text-emerald-800" : backendOk === false ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-cream-200 border-cream-300 text-charcoal-600"}`}>
               <div className={`w-1.5 h-1.5 rounded-full ${backendOk === true ? "bg-emerald-600 animate-pulse" : backendOk === false ? "bg-amber-600" : "bg-charcoal-400"}`} />
               {backendOk === true ? "Backend Connected" : backendOk === false ? "Demo Mode" : "Checking..."}
