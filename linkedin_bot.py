@@ -313,57 +313,133 @@ class LinkedInBot:
             
             options.add_argument(f"--user-data-dir={user_data}")
 
+            # Set Chrome binary location from env CHROME_BINARY_PATH or default application path
+            chrome_binary = os.environ.get("CHROME_BINARY_PATH", "").strip()
+            if not chrome_binary or not os.path.isfile(chrome_binary):
+                default_chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+                if os.path.isfile(default_chrome):
+                    chrome_binary = default_chrome
+            if chrome_binary and os.path.isfile(chrome_binary):
+                logger.info(f"Setting Chrome binary location: {chrome_binary}")
+                options.binary_location = chrome_binary
+
             new_driver = None
-            service = None
+            driver_errors = []
 
-            # 1. Local / cached chromedriver
-            try:
-                cache_pattern = os.path.expanduser("~/.cache/selenium/chromedriver/**/chromedriver")
-                cached_drivers = [f for f in glob.glob(cache_pattern, recursive=True) if os.path.isfile(f) and os.access(f, os.X_OK)]
-                if cached_drivers:
-                    cached_drivers.sort(key=lambda x: os.path.getmtime(x), reverse=True)
-                    best_driver = cached_drivers[0]
-                    logger.info(f"Using local cached chromedriver: {best_driver}")
-                    service = Service(executable_path=best_driver)
-                elif shutil.which("chromedriver"):
-                    system_driver = shutil.which("chromedriver")
-                    logger.info(f"Using system PATH chromedriver: {system_driver}")
-                    service = Service(executable_path=system_driver)
-            except Exception as e_cache:
-                logger.warning(f"Local driver check warning: {e_cache}")
+            # a) If env CHROMEDRIVER_PATH is set and the file exists, use it.
+            env_chromedriver = os.environ.get("CHROMEDRIVER_PATH", "").strip()
+            if env_chromedriver:
+                if os.path.isfile(env_chromedriver) and os.access(env_chromedriver, os.X_OK):
+                    try:
+                        logger.info(f"Attempting driver method (a) env CHROMEDRIVER_PATH: {env_chromedriver}")
+                        service = Service(executable_path=env_chromedriver)
+                        new_driver = webdriver.Chrome(service=service, options=options)
+                        logger.info(f"✅ Succeeded using driver method (a) env CHROMEDRIVER_PATH: {env_chromedriver}")
+                        self.emit(f"Using chromedriver from env: {env_chromedriver}")
+                    except Exception as e_a:
+                        msg = f"Method (a) env CHROMEDRIVER_PATH ({env_chromedriver}) failed: {type(e_a).__name__}: {e_a}"
+                        logger.warning(msg)
+                        driver_errors.append(msg)
+                        new_driver = None
+                else:
+                    msg = f"Method (a) CHROMEDRIVER_PATH set to '{env_chromedriver}' but file does not exist or is not executable"
+                    logger.warning(msg)
+                    driver_errors.append(msg)
 
-            if service:
+            # b) Cached drivers in ~/.cache/selenium and PATH (existing logic).
+            if new_driver is None:
+                cached_candidate = None
                 try:
-                    new_driver = webdriver.Chrome(service=service, options=options)
-                except Exception as e_serv:
-                    logger.warning(f"Launching with local service failed: {e_serv}. Falling back...")
+                    cache_pattern = os.path.expanduser("~/.cache/selenium/chromedriver/**/chromedriver")
+                    cached_drivers = [f for f in glob.glob(cache_pattern, recursive=True) if os.path.isfile(f) and os.access(f, os.X_OK)]
+                    if cached_drivers:
+                        cached_drivers.sort(key=lambda x: os.path.getmtime(x), reverse=True)
+                        cached_candidate = cached_drivers[0]
+                    elif shutil.which("chromedriver"):
+                        cached_candidate = shutil.which("chromedriver")
+                except Exception as e_cache_find:
+                    driver_errors.append(f"Method (b) cache/PATH lookup error: {type(e_cache_find).__name__}: {e_cache_find}")
+
+                if cached_candidate:
+                    try:
+                        logger.info(f"Attempting driver method (b) cached/PATH driver: {cached_candidate}")
+                        service = Service(executable_path=cached_candidate)
+                        new_driver = webdriver.Chrome(service=service, options=options)
+                        logger.info(f"✅ Succeeded using driver method (b) cached/PATH driver: {cached_candidate}")
+                        self.emit(f"Using cached/PATH chromedriver: {cached_candidate}")
+                    except Exception as e_b:
+                        msg = f"Method (b) cached/PATH driver ({cached_candidate}) failed: {type(e_b).__name__}: {e_b}"
+                        logger.warning(msg)
+                        driver_errors.append(msg)
+                        new_driver = None
+                else:
+                    driver_errors.append("Method (b) no cached or system PATH chromedriver found")
+
+            # c) Homebrew paths: /opt/homebrew/bin/chromedriver and /usr/local/bin/chromedriver.
+            if new_driver is None:
+                homebrew_candidates = [
+                    "/opt/homebrew/bin/chromedriver",
+                    "/usr/local/bin/chromedriver"
+                ]
+                tried_hb = False
+                for hb_path in homebrew_candidates:
+                    if os.path.isfile(hb_path) and os.access(hb_path, os.X_OK):
+                        tried_hb = True
+                        try:
+                            logger.info(f"Attempting driver method (c) Homebrew path: {hb_path}")
+                            service = Service(executable_path=hb_path)
+                            new_driver = webdriver.Chrome(service=service, options=options)
+                            logger.info(f"✅ Succeeded using driver method (c) Homebrew path: {hb_path}")
+                            self.emit(f"Using Homebrew chromedriver: {hb_path}")
+                            break
+                        except Exception as e_c:
+                            msg = f"Method (c) Homebrew ({hb_path}) failed: {type(e_c).__name__}: {e_c}"
+                            logger.warning(msg)
+                            driver_errors.append(msg)
+                            new_driver = None
+                if not tried_hb:
+                    driver_errors.append("Method (c) Homebrew chromedrivers not found (/opt/homebrew/bin or /usr/local/bin)")
+
+            # d) Selenium Manager.
+            if new_driver is None:
+                try:
+                    logger.info("Attempting driver method (d) Selenium Manager: webdriver.Chrome(options=options)")
+                    new_driver = webdriver.Chrome(options=options)
+                    logger.info("✅ Succeeded using driver method (d) Selenium Manager")
+                    self.emit("Using Selenium Manager default driver")
+                except Exception as e_d:
+                    msg = f"Method (d) Selenium Manager failed: {type(e_d).__name__}: {e_d}"
+                    logger.warning(msg)
+                    driver_errors.append(msg)
                     new_driver = None
 
-            # 2. Selenium Manager fallback
+            # e) webdriver-manager.
             if new_driver is None:
                 try:
-                    new_driver = webdriver.Chrome(options=options)
-                except Exception as e_builtin:
-                    logger.warning(f"Selenium Manager failed: {e_builtin}. Trying ChromeDriverManager fallback...")
-                    try:
-                        driver_path = ChromeDriverManager().install()
-                        if not driver_path.endswith("chromedriver"):
-                            driver_dir = os.path.dirname(driver_path)
-                            cd_path = os.path.join(driver_dir, "chromedriver")
-                            if os.path.exists(cd_path):
-                                driver_path = cd_path
-                        if os.path.exists(driver_path):
-                            os.chmod(driver_path, 0o755)
-                            fallback_service = Service(executable_path=driver_path)
-                            new_driver = webdriver.Chrome(service=fallback_service, options=options)
-                        else:
-                            raise e_builtin
-                    except Exception as e_wdm:
-                        logger.warning(f"ChromeDriverManager failed: {e_wdm}")
-                        raise e_builtin
+                    logger.info("Attempting driver method (e) webdriver-manager: ChromeDriverManager().install()")
+                    driver_path = ChromeDriverManager().install()
+                    if not driver_path.endswith("chromedriver"):
+                        driver_dir = os.path.dirname(driver_path)
+                        cd_path = os.path.join(driver_dir, "chromedriver")
+                        if os.path.exists(cd_path):
+                            driver_path = cd_path
+                    if os.path.exists(driver_path):
+                        os.chmod(driver_path, 0o755)
+                        fallback_service = Service(executable_path=driver_path)
+                        new_driver = webdriver.Chrome(service=fallback_service, options=options)
+                        logger.info(f"✅ Succeeded using driver method (e) webdriver-manager: {driver_path}")
+                        self.emit(f"Using webdriver-manager chromedriver: {driver_path}")
+                    else:
+                        raise FileNotFoundError(f"ChromeDriverManager did not resolve to valid executable at: {driver_path}")
+                except Exception as e_e:
+                    msg = f"Method (e) webdriver-manager failed: {type(e_e).__name__}: {e_e}"
+                    logger.warning(msg)
+                    driver_errors.append(msg)
+                    new_driver = None
 
             if new_driver is None:
-                raise Exception("WebDriver initialization returned None")
+                err_summary = "\n  - " + "\n  - ".join(driver_errors)
+                raise Exception(f"Unable to obtain driver for chrome after trying all methods:{err_summary}")
             
             self.driver = new_driver
             try:

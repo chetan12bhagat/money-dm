@@ -23,11 +23,10 @@ cat <<EOF > "$PLIST_SRC"
     <string>com.linkedin-automator</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
-        <string>$DIR/run_backend.sh</string>
+        <string>/usr/bin/osascript</string>
+        <string>-e</string>
+        <string>do shell script "/bin/bash $DIR/run_backend.sh &gt;&gt; $DIR/backend_service.log 2&gt;&amp;1"</string>
     </array>
-    <key>WorkingDirectory</key>
-    <string>$DIR</string>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
@@ -38,8 +37,12 @@ cat <<EOF > "$PLIST_SRC"
     <string>$DIR/backend_service.log</string>
     <key>EnvironmentVariables</key>
     <dict>
+        <key>HOME</key>
+        <string>$HOME</string>
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>CHROMEDRIVER_PATH</key>
+        <string>/Users/chetanbhagat/.cache/selenium/chromedriver/mac-arm64/158.0.8127.88/chromedriver</string>
     </dict>
 </dict>
 </plist>
