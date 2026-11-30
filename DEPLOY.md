@@ -104,23 +104,17 @@ Frontend deploys are fully automated via GitHub:
 
 ---
 
-## 5. How to Rotate the API Key
+## 5. How to Change or Reset the PIN
 
-If you ever need to change your secret API key:
-1. Generate a new key:
+If you ever need to change your application PIN:
+1. Run the secure PIN setup script on your Mac:
    ```bash
-   .venv/bin/python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+   .venv/bin/python3 set_pin.py
    ```
-2. Update the `API_KEY` line in `.env` on your Mac.
-3. Update Vercel production environment:
-   ```bash
-   vercel env add VITE_API_KEY --environment production --type config --value "<new-key>" --yes
-   ```
-4. Redeploy the frontend:
-   ```bash
-   vercel --prod --yes
-   ```
-5. Restart the backend service on your Mac (`./run_backend.sh`).
+2. Enter your new 5-digit PIN when prompted (input is hidden).
+3. The script securely salts and hashes the PIN using PBKDF2-HMAC-SHA256 (250,000 iterations) and updates `APP_PIN_HASH` and `APP_SECRET` in `.env`.
+4. Restart the backend service on your Mac (`./run_backend.sh`).
+5. Open the frontend and log in with your new PIN.
 
 ---
 
@@ -137,9 +131,9 @@ If you ever need to change your secret API key:
 - If not running, start it: `./run_backend.sh`.
 - Check if Tailscale Funnel is active: `tailscale --socket=$HOME/.tailscaled.socket status`.
 
-### 3. "Authentication Error (401)"
-- Verify that `VITE_API_KEY` on Vercel matches `API_KEY` in your local `.env`.
-- Ensure headers sent to the server include `X-API-Key`.
+### 3. "Authentication Error (401)" or "Invalid PIN"
+- Ensure you entered the correct 5-digit PIN configured in `.env`.
+- If you were locked out due to 5 consecutive failed attempts, wait for the lockout countdown (starts at 15 minutes) or reset rate limiting by restarting the backend.
 
 ### 4. CORS Error in Browser Console
 - Check `.env` on your Mac: `ALLOWED_ORIGINS` must include `https://linkedin-automator-phi.vercel.app`.
