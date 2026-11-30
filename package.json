@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "npm --prefix ui run dev",
-    "build": "npm --prefix ui run build && rm -rf dist && cp -r ui/dist dist",
+    "build": "cd ui && npm install && npm run build && cd .. && rm -rf dist && cp -r ui/dist dist",
     "lint": "npm --prefix ui run lint"
   }
 }
