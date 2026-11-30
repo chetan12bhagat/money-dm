@@ -8,8 +8,10 @@ echo "============================================"
 echo " Starting LinkedIn Automation Bot System..."
 echo "============================================"
 
-# Ensure node is in PATH
-export PATH="/Users/chetanbhagat/.nodejs/bin:$PATH"
+# Ensure node is in PATH if present in user home
+if [ -d "$HOME/.nodejs/bin" ]; then
+    export PATH="$HOME/.nodejs/bin:$PATH"
+fi
 
 # Ensure venv exists
 if [ ! -d ".venv" ]; then

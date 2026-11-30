@@ -1,10 +1,14 @@
 # Sensitive user profiles & credentials
+.env
+*.env
 profiles.json
 uploads/
 *.pdf
 
 # Chrome session & browser profiles
 .chrome_profile/
+.chrome_profiles/
+.chrome_profile*
 *.session
 
 # Virtual environment & Python cache
@@ -15,18 +19,19 @@ __pycache__/
 *.log
 linkedin_bot.log
 
-# Sessions and runtime output
+# Sessions, runtime debug & logs
 sessions/
+debug/
 scratch/
-{frontend,backend}/
 
 # Node & UI dependencies / build output
-ui/node_modules/
 node_modules/
-ui/dist/
+ui/node_modules/
 dist/
+ui/dist/
+.vercel/
+ui/.vercel/
 
 # System files
 .DS_Store
 Thumbs.db
-.env

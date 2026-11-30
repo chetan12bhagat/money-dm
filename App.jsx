@@ -24,6 +24,7 @@ const Icon = ({ name, size = 18, className = "" }) => {
     zap: <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />,
     layers: <><polygon points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" /></>,
     award: <><circle cx="12" cy="8" r="6" /><path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11" /></>,
+    "alert-triangle": <><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></>,
   };
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
@@ -35,50 +36,111 @@ const Icon = ({ name, size = 18, className = "" }) => {
 };
 
 // ─── API Client ───────────────────────────────────────────────────────────────
-const API_BASE = (window.location.port === "5173" || window.location.port === "5001")
-  ? "/api"
-  : (import.meta.env?.VITE_API_BASE || "http://localhost:5001/api");
+const RAW_API_URL = (import.meta.env?.VITE_API_URL || "").trim() || "http://localhost:5001";
+const VITE_API_KEY = (import.meta.env?.VITE_API_KEY || "").trim();
+
+// Normalize URL: ensure it points to /api without double slashes
+const API_BASE = RAW_API_URL.replace(/\/+$/, "") + (RAW_API_URL.endsWith("/api") ? "" : "/api");
+
+const request = async (endpoint, options = {}) => {
+  const url = `${API_BASE}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
+  const headers = { ...(options.headers || {}) };
+
+  if (VITE_API_KEY) {
+    headers["X-API-Key"] = VITE_API_KEY;
+  }
+
+  try {
+    const res = await fetch(url, { ...options, headers });
+    if (res.status === 401) {
+      const errEvt = new CustomEvent("api-error", {
+        detail: {
+          status: 401,
+          message: "Unauthorized (401): Invalid or missing X-API-Key. Please check VITE_API_KEY."
+        }
+      });
+      window.dispatchEvent(errEvt);
+      throw new Error("Unauthorized: Invalid API Key");
+    }
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      const msg = errData.error || `HTTP ${res.status}: ${res.statusText}`;
+      const errEvt = new CustomEvent("api-error", { detail: { status: res.status, message: msg } });
+      window.dispatchEvent(errEvt);
+      throw new Error(msg);
+    }
+    return await res.json();
+  } catch (err) {
+    if (err.name === "TypeError" || err.message?.includes("fetch")) {
+      const errEvt = new CustomEvent("api-error", {
+        detail: {
+          status: 0,
+          message: `Backend unreachable at ${RAW_API_URL}. Is the server or Tailscale Funnel running?`
+        }
+      });
+      window.dispatchEvent(errEvt);
+    }
+    throw err;
+  }
+};
 
 const api = {
-  getProfiles: () => fetch(`${API_BASE}/profiles`).then(r => r.json()),
-  createProfile: (data) => fetch(`${API_BASE}/profiles`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
-  updateProfile: (id, data) => fetch(`${API_BASE}/profiles/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
-  deleteProfile: (id) => fetch(`${API_BASE}/profiles/${id}`, { method: "DELETE" }).then(r => r.json()),
+  getProfiles: () => request("/profiles"),
+  createProfile: (data) => request("/profiles", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data)
+  }),
+  updateProfile: (id, data) => request(`/profiles/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data)
+  }),
+  deleteProfile: (id) => request(`/profiles/${id}`, { method: "DELETE" }),
   uploadResume: (id, file) => {
     const fd = new FormData();
     fd.append("resume", file);
-    return fetch(`${API_BASE}/profiles/${id}/upload-resume`, { method: "POST", body: fd }).then(r => r.json());
+    return request(`/profiles/${id}/upload-resume`, {
+      method: "POST",
+      body: fd
+    });
   },
-  startBot: (data) => fetch(`${API_BASE}/start-bot`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
-  getSession: (id) => fetch(`${API_BASE}/sessions/${id}`).then(r => r.json()),
-  getSessions: () => fetch(`${API_BASE}/sessions`).then(r => r.json()),
+  startBot: (data) => request("/start-bot", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data)
+  }),
+  stopBot: () => request("/stop-bot", { method: "POST" }),
+  getSession: (id) => request(`/sessions/${id}`),
+  getSessions: () => request("/sessions"),
 };
 
 // ─── Components ───────────────────────────────────────────────────────────────
 
-const Badge = ({ children, color = "blue" }) => {
+const Badge = ({ children, color = "burgundy" }) => {
   const colors = {
-    blue: "bg-blue-500/15 text-blue-400 border-blue-500/30",
-    green: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-    yellow: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-    red: "bg-red-500/15 text-red-400 border-red-500/30",
-    purple: "bg-violet-500/15 text-violet-400 border-violet-500/30",
-    gray: "bg-zinc-700/50 text-zinc-400 border-zinc-600/30",
+    blue: "bg-burgundy-50 text-burgundy-700 border-burgundy-200",
+    burgundy: "bg-burgundy-50 text-burgundy-700 border-burgundy-200",
+    green: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    yellow: "bg-amber-50 text-amber-700 border-amber-200",
+    red: "bg-rose-50 text-rose-700 border-rose-200",
+    purple: "bg-rose-soft text-burgundy-800 border-burgundy-200",
+    gray: "bg-cream-200 text-charcoal-700 border-cream-300",
   };
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${colors[color]}`}>
+    <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${colors[color] || colors.burgundy}`}>
       {children}
     </span>
   );
 };
 
 const Stat = ({ label, value, icon, color }) => (
-  <div className="flex flex-col gap-1 p-4 rounded-2xl bg-zinc-800/60 border border-zinc-700/50">
+  <div className="flex flex-col gap-1 p-4 rounded-2xl bg-white/90 border border-burgundy-200/60 shadow-sm hover:shadow-md transition-all">
     <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${color}`}>
       <Icon name={icon} size={16} />
     </div>
-    <div className="text-2xl font-bold text-white mt-1">{value}</div>
-    <div className="text-xs text-zinc-500 font-medium">{label}</div>
+    <div className="text-2xl font-bold text-charcoal-900 mt-1">{value}</div>
+    <div className="text-xs text-charcoal-500 font-medium">{label}</div>
   </div>
 );
 
@@ -121,24 +183,24 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
 
   const Field = ({ label, field, type = "text", placeholder = "", half = false, required = false }) => (
     <div className={half ? "col-span-1" : "col-span-2"}>
-      <label className="block text-xs font-semibold text-zinc-400 mb-1.5 uppercase tracking-wider">{label}{required && <span className="text-red-400 ml-1">*</span>}</label>
+      <label className="block text-xs font-semibold text-charcoal-600 mb-1.5 uppercase tracking-wider">{label}{required && <span className="text-rose-500 ml-1">*</span>}</label>
       <input
         type={type}
         value={form[field] || ""}
         onChange={e => set(field, e.target.value)}
         placeholder={placeholder}
-        className="w-full bg-zinc-800/80 border border-zinc-700/60 rounded-xl px-4 py-2.5 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-blue-500/70 focus:ring-1 focus:ring-blue-500/30 transition-all"
+        className="w-full bg-white border border-cream-300 rounded-xl px-4 py-2.5 text-sm text-charcoal-900 placeholder-charcoal-400 focus:outline-none focus:border-burgundy-700 focus:ring-1 focus:ring-burgundy-700/30 transition-all shadow-xs"
       />
     </div>
   );
 
   const SelectField = ({ label, field, options, half = false }) => (
     <div className={half ? "col-span-1" : "col-span-2"}>
-      <label className="block text-xs font-semibold text-zinc-400 mb-1.5 uppercase tracking-wider">{label}</label>
+      <label className="block text-xs font-semibold text-charcoal-600 mb-1.5 uppercase tracking-wider">{label}</label>
       <select
         value={form[field] || ""}
         onChange={e => set(field, e.target.value)}
-        className="w-full bg-zinc-800/80 border border-zinc-700/60 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500/70 focus:ring-1 focus:ring-blue-500/30 transition-all appearance-none"
+        className="w-full bg-white border border-cream-300 rounded-xl px-4 py-2.5 text-sm text-charcoal-900 focus:outline-none focus:border-burgundy-700 focus:ring-1 focus:ring-burgundy-700/30 transition-all appearance-none shadow-xs"
       >
         {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
@@ -146,14 +208,14 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div className="bg-zinc-900 border border-zinc-700/60 rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl">
-        <div className="sticky top-0 bg-zinc-900/95 backdrop-blur-sm border-b border-zinc-800 px-6 py-4 flex items-center justify-between rounded-t-3xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-charcoal-950/60 backdrop-blur-sm">
+      <div className="bg-cream-50 border border-burgundy-200 rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl">
+        <div className="sticky top-0 bg-cream-50/95 backdrop-blur-sm border-b border-cream-200 px-6 py-4 flex items-center justify-between rounded-t-3xl">
           <div>
-            <h2 className="text-lg font-bold text-white">{form.id ? "Edit Profile" : "Create Profile"}</h2>
-            <p className="text-xs text-zinc-500 mt-0.5">Your details will be used to auto-fill applications</p>
+            <h2 className="text-lg font-bold text-charcoal-900">{form.id ? "Edit Profile" : "Create Profile"}</h2>
+            <p className="text-xs text-charcoal-500 mt-0.5">Your details will be used to auto-fill applications</p>
           </div>
-          <button onClick={onCancel} className="text-zinc-500 hover:text-white transition-colors p-1">
+          <button onClick={onCancel} className="text-charcoal-500 hover:text-burgundy-700 transition-colors p-1">
             <Icon name="x" size={20} />
           </button>
         </div>
@@ -162,8 +224,8 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
           {/* LinkedIn Credentials */}
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <div className="w-6 h-6 bg-blue-600 rounded-lg flex items-center justify-center"><Icon name="linkedin" size={12} /></div>
-              <h3 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">LinkedIn Credentials</h3>
+              <div className="w-6 h-6 bg-burgundy-700 text-white rounded-lg flex items-center justify-center"><Icon name="linkedin" size={12} /></div>
+              <h3 className="text-sm font-bold text-charcoal-800 uppercase tracking-wider">LinkedIn Credentials</h3>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Email / LinkedIn Login" field="email" type="email" placeholder="you@email.com" required />
@@ -171,13 +233,13 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
             </div>
           </div>
 
-          <div className="border-t border-zinc-800" />
+          <div className="border-t border-cream-200" />
 
           {/* Personal Info */}
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <div className="w-6 h-6 bg-violet-600 rounded-lg flex items-center justify-center"><Icon name="user" size={12} /></div>
-              <h3 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">Personal Information</h3>
+              <div className="w-6 h-6 bg-burgundy-600 text-white rounded-lg flex items-center justify-center"><Icon name="user" size={12} /></div>
+              <h3 className="text-sm font-bold text-charcoal-800 uppercase tracking-wider">Personal Information</h3>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Field label="First Name" field="first_name" placeholder="John" half required />
@@ -196,13 +258,13 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
             </div>
           </div>
 
-          <div className="border-t border-zinc-800" />
+          <div className="border-t border-cream-200" />
 
           {/* Professional Details */}
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <div className="w-6 h-6 bg-emerald-600 rounded-lg flex items-center justify-center"><Icon name="briefcase" size={12} /></div>
-              <h3 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">Professional Details</h3>
+              <div className="w-6 h-6 bg-burgundy-700 text-white rounded-lg flex items-center justify-center"><Icon name="briefcase" size={12} /></div>
+              <h3 className="text-sm font-bold text-charcoal-800 uppercase tracking-wider">Professional Details</h3>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <SelectField label="Experience Level" field="experience_level" half options={[
@@ -225,13 +287,13 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
             </div>
           </div>
 
-          <div className="border-t border-zinc-800" />
+          <div className="border-t border-cream-200" />
 
           {/* Online Presence */}
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <div className="w-6 h-6 bg-cyan-600 rounded-lg flex items-center justify-center"><Icon name="layers" size={12} /></div>
-              <h3 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">Online Presence</h3>
+              <div className="w-6 h-6 bg-burgundy-800 text-white rounded-lg flex items-center justify-center"><Icon name="layers" size={12} /></div>
+              <h3 className="text-sm font-bold text-charcoal-800 uppercase tracking-wider">Online Presence</h3>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Field label="LinkedIn URL" field="linkedin_url" placeholder="linkedin.com/in/johndoe" />
@@ -240,23 +302,23 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
             </div>
           </div>
 
-          <div className="border-t border-zinc-800" />
+          <div className="border-t border-cream-200" />
 
           {/* Resume Upload */}
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <div className="w-6 h-6 bg-amber-600 rounded-lg flex items-center justify-center"><Icon name="file" size={12} /></div>
-              <h3 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">Resume</h3>
+              <div className="w-6 h-6 bg-burgundy-700 text-white rounded-lg flex items-center justify-center"><Icon name="file" size={12} /></div>
+              <h3 className="text-sm font-bold text-charcoal-800 uppercase tracking-wider">Resume</h3>
             </div>
-            <label className="flex flex-col items-center justify-center w-full h-28 border-2 border-dashed border-zinc-700 rounded-2xl cursor-pointer hover:border-blue-500/50 transition-colors group">
-              <Icon name="upload" size={24} className="text-zinc-600 group-hover:text-blue-400 transition-colors mb-2" />
-              <p className="text-sm text-zinc-500 group-hover:text-zinc-400">
+            <label className="flex flex-col items-center justify-center w-full h-28 border-2 border-dashed border-burgundy-200 bg-white/70 hover:bg-burgundy-50/50 hover:border-burgundy-700 rounded-2xl cursor-pointer transition-colors group">
+              <Icon name="upload" size={24} className="text-charcoal-400 group-hover:text-burgundy-700 transition-colors mb-2" />
+              <p className="text-sm text-charcoal-600 group-hover:text-charcoal-900">
                 {resumeFile ? (
-                  <span className="text-emerald-400 font-medium">✓ {resumeFile.name}</span>
+                  <span className="text-emerald-700 font-medium">✓ {resumeFile.name}</span>
                 ) : form.resume_name ? (
-                  <span className="text-blue-400">{form.resume_name} (click to replace)</span>
+                  <span className="text-burgundy-700 font-medium">{form.resume_name} (click to replace)</span>
                 ) : (
-                  <>Click to upload <span className="text-zinc-600">PDF or DOCX</span></>
+                  <>Click to upload <span className="text-charcoal-400">PDF or DOCX</span></>
                 )}
               </p>
               <input type="file" accept=".pdf,.doc,.docx" className="hidden" onChange={e => setResumeFile(e.target.files[0])} />
@@ -264,11 +326,11 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
           </div>
         </div>
 
-        <div className="sticky bottom-0 bg-zinc-900/95 backdrop-blur-sm border-t border-zinc-800 px-6 py-4 flex gap-3 rounded-b-3xl">
-          <button onClick={onCancel} className="flex-1 py-2.5 rounded-xl border border-zinc-700 text-zinc-400 hover:text-white hover:border-zinc-600 text-sm font-medium transition-all">
+        <div className="sticky bottom-0 bg-cream-50/95 backdrop-blur-sm border-t border-cream-200 px-6 py-4 flex gap-3 rounded-b-3xl">
+          <button onClick={onCancel} className="flex-1 py-2.5 rounded-xl border border-cream-300 text-charcoal-600 hover:text-charcoal-900 hover:border-burgundy-300 bg-white text-sm font-medium transition-all">
             Cancel
           </button>
-          <button onClick={handleSave} disabled={saving} className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-bold transition-all flex items-center justify-center gap-2">
+          <button onClick={handleSave} disabled={saving} className="flex-1 py-2.5 rounded-xl bg-burgundy-700 hover:bg-burgundy-800 disabled:opacity-50 text-white text-sm font-bold transition-all flex items-center justify-center gap-2 shadow-sm">
             {saving ? <>
               <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
               Saving...
@@ -288,11 +350,13 @@ const ProfileForm = ({ profile, onSave, onCancel }) => {
 const BotLauncher = ({ profiles, onLaunch }) => {
   const [profileId, setProfileId] = useState(profiles[0]?.id || "");
   const [jobTitle, setJobTitle] = useState("");
-  const [location, setLocation] = useState("");
-  const [maxJobs, setMaxJobs] = useState(20);
+  const [location, setLocation] = useState("India");
+  const [maxJobs, setMaxJobs] = useState(50);
+  const [maxApplicants, setMaxApplicants] = useState(100);
+  const [easyApplyOnly, setEasyApplyOnly] = useState(true);
+  const [datePosted, setDatePosted] = useState("past_week");
   const [expLevel, setExpLevel] = useState("");
   const [jobType, setJobType] = useState("");
-  const [datePosted, setDatePosted] = useState("");
   const [launching, setLaunching] = useState(false);
 
   const launch = async () => {
@@ -301,10 +365,20 @@ const BotLauncher = ({ profiles, onLaunch }) => {
     try {
       const result = await api.startBot({
         profile_id: profileId,
-        job_title: jobTitle,
-        location,
+        job_title: jobTitle.trim(),
+        location: location.trim(),
+        target_applications: maxJobs,
         max_jobs: maxJobs,
-        filters: { experience_level: expLevel, job_type: jobType, date_posted: datePosted }
+        max_applicants: maxApplicants,
+        filters: {
+          easy_apply: easyApplyOnly,
+          date_posted: datePosted,
+          experience_level: expLevel,
+          job_type: jobType,
+          max_applicants: maxApplicants,
+          target_applications: maxJobs,
+          max_pages: 15
+        }
       });
       onLaunch(result.session_id);
     } catch {
@@ -317,76 +391,109 @@ const BotLauncher = ({ profiles, onLaunch }) => {
   return (
     <div className="space-y-5">
       <div>
-        <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">Profile to Use</label>
+        <label className="block text-xs font-semibold text-charcoal-600 mb-2 uppercase tracking-wider">Profile to Use</label>
         <select value={profileId} onChange={e => setProfileId(e.target.value)}
-          className="w-full bg-zinc-800/80 border border-zinc-700/60 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500/70 appearance-none">
+          className="w-full bg-white border border-cream-300 rounded-xl px-4 py-2.5 text-sm text-charcoal-900 focus:outline-none focus:border-burgundy-700 appearance-none shadow-xs">
           {profiles.map(p => <option key={p.id} value={p.id}>{p.first_name} {p.last_name} — {p.email}</option>)}
         </select>
       </div>
 
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">Job Title <span className="text-red-400">*</span></label>
+          <label className="block text-xs font-semibold text-charcoal-600 mb-2 uppercase tracking-wider">Job Role / Keyword <span className="text-rose-500">*</span></label>
           <input value={jobTitle} onChange={e => setJobTitle(e.target.value)}
-            placeholder="Frontend Developer"
-            className="w-full bg-zinc-800/80 border border-zinc-700/60 rounded-xl px-4 py-2.5 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-blue-500/70 focus:ring-1 focus:ring-blue-500/30 transition-all" />
+            placeholder="e.g. web or react"
+            className="w-full bg-white border border-cream-300 rounded-xl px-4 py-2.5 text-sm text-charcoal-900 placeholder-charcoal-400 focus:outline-none focus:border-burgundy-700 focus:ring-1 focus:ring-burgundy-700/30 transition-all shadow-xs" />
+          <p className="text-[11px] text-charcoal-400 mt-1">Single keyword (e.g. web, react, python).</p>
         </div>
         <div>
-          <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">Location</label>
+          <label className="block text-xs font-semibold text-charcoal-600 mb-2 uppercase tracking-wider">Location</label>
           <input value={location} onChange={e => setLocation(e.target.value)}
-            placeholder="San Francisco, CA"
-            className="w-full bg-zinc-800/80 border border-zinc-700/60 rounded-xl px-4 py-2.5 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-blue-500/70 focus:ring-1 focus:ring-blue-500/30 transition-all" />
+            placeholder="India, Remote, etc."
+            className="w-full bg-white border border-cream-300 rounded-xl px-4 py-2.5 text-sm text-charcoal-900 placeholder-charcoal-400 focus:outline-none focus:border-burgundy-700 focus:ring-1 focus:ring-burgundy-700/30 transition-all shadow-xs" />
+          <p className="text-[11px] text-charcoal-400 mt-1">Defaults to India if blank.</p>
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
-        <div>
-          <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">Experience</label>
-          <select value={expLevel} onChange={e => setExpLevel(e.target.value)}
-            className="w-full bg-zinc-800/80 border border-zinc-700/60 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500/70 appearance-none">
-            <option value="">Any</option>
-            <option value="internship">Internship</option>
-            <option value="entry">Entry Level</option>
-            <option value="associate">Associate</option>
-            <option value="mid-senior">Mid-Senior</option>
-            <option value="director">Director</option>
-          </select>
+      {/* Filters Section */}
+      <div className="p-4 bg-cream-100/60 border border-cream-300 rounded-xl space-y-3">
+        <div className="flex items-center justify-between pb-2 border-b border-cream-200">
+          <span className="text-xs font-bold text-charcoal-700 uppercase tracking-wider flex items-center gap-1.5">
+            <Icon name="briefcase" size={13} className="text-burgundy-700" />
+            Search Filters
+          </span>
+          <label className="flex items-center gap-2 cursor-pointer select-none">
+            <input 
+              type="checkbox" 
+              checked={easyApplyOnly} 
+              onChange={e => setEasyApplyOnly(e.target.checked)}
+              className="w-4 h-4 rounded text-burgundy-700 accent-burgundy-700 focus:ring-0 cursor-pointer" 
+            />
+            <span className="text-xs font-semibold text-charcoal-800">Easy Apply Only</span>
+          </label>
         </div>
-        <div>
-          <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">Job Type</label>
-          <select value={jobType} onChange={e => setJobType(e.target.value)}
-            className="w-full bg-zinc-800/80 border border-zinc-700/60 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500/70 appearance-none">
-            <option value="">Any</option>
-            <option value="full-time">Full-time</option>
-            <option value="part-time">Part-time</option>
-            <option value="contract">Contract</option>
-            <option value="internship">Internship</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">Posted</label>
-          <select value={datePosted} onChange={e => setDatePosted(e.target.value)}
-            className="w-full bg-zinc-800/80 border border-zinc-700/60 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500/70 appearance-none">
-            <option value="">Any time</option>
-            <option value="past_1h">Past 1h</option>
-            <option value="past_24h">Past 24h</option>
-            <option value="past_week">Past week</option>
-            <option value="past_month">Past month</option>
-          </select>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div>
+            <label className="block text-[11px] font-semibold text-charcoal-500 mb-1">Date Posted</label>
+            <select value={datePosted} onChange={e => setDatePosted(e.target.value)}
+              className="w-full bg-white border border-cream-300 rounded-lg px-2.5 py-1.5 text-xs text-charcoal-800 focus:outline-none focus:border-burgundy-700 shadow-2xs">
+              <option value="">Any time</option>
+              <option value="past_24h">Past 24 hours</option>
+              <option value="past_week">Past week</option>
+              <option value="past_month">Past month</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-charcoal-500 mb-1">Max Applicants</label>
+            <select value={maxApplicants} onChange={e => setMaxApplicants(+e.target.value)}
+              className="w-full bg-white border border-cream-300 rounded-lg px-2.5 py-1.5 text-xs text-charcoal-800 focus:outline-none focus:border-burgundy-700 shadow-2xs">
+              <option value={100}>&lt; 100 Applicants</option>
+              <option value={50}>&lt; 50 Applicants</option>
+              <option value={25}>&lt; 25 Applicants</option>
+              <option value={10}>&lt; 10 Applicants</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-charcoal-500 mb-1">Experience</label>
+            <select value={expLevel} onChange={e => setExpLevel(e.target.value)}
+              className="w-full bg-white border border-cream-300 rounded-lg px-2.5 py-1.5 text-xs text-charcoal-800 focus:outline-none focus:border-burgundy-700 shadow-2xs">
+              <option value="">Any</option>
+              <option value="internship">Internship</option>
+              <option value="entry">Entry Level</option>
+              <option value="associate">Associate</option>
+              <option value="mid-senior">Mid-Senior</option>
+              <option value="director">Director</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-charcoal-500 mb-1">Employment Type</label>
+            <select value={jobType} onChange={e => setJobType(e.target.value)}
+              className="w-full bg-white border border-cream-300 rounded-lg px-2.5 py-1.5 text-xs text-charcoal-800 focus:outline-none focus:border-burgundy-700 shadow-2xs">
+              <option value="">Any</option>
+              <option value="full-time">Full-time</option>
+              <option value="part-time">Part-time</option>
+              <option value="contract">Contract</option>
+              <option value="internship">Internship</option>
+            </select>
+          </div>
         </div>
       </div>
 
       <div>
-        <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">Max Applications: <span className="text-white">{maxJobs}</span></label>
+        <label className="block text-xs font-semibold text-charcoal-600 mb-2 uppercase tracking-wider">Max Applications: <span className="text-burgundy-700 font-bold">{maxJobs}</span></label>
         <input type="range" min="1" max="100" value={maxJobs} onChange={e => setMaxJobs(+e.target.value)}
-          className="w-full accent-blue-500" />
-        <div className="flex justify-between text-xs text-zinc-600 mt-1">
+          className="w-full accent-burgundy-700" />
+        <div className="flex justify-between text-xs text-charcoal-400 mt-1">
           <span>1</span><span>50</span><span>100</span>
         </div>
       </div>
 
       <button onClick={launch} disabled={launching || !profileId || !jobTitle}
-        className="w-full py-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-blue-500/20">
+        className="w-full py-3.5 rounded-xl bg-burgundy-700 hover:bg-burgundy-800 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-md hover:shadow-lg shadow-burgundy-700/20 active:scale-[0.99]">
         {launching ? <>
           <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
           Launching Bot...
@@ -469,8 +576,8 @@ const SessionMonitor = ({ sessionId, onClose }) => {
     logsEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [logs]);
 
-  const levelColor = { info: "text-zinc-400", success: "text-emerald-400", warning: "text-amber-400", error: "text-red-400" };
-  const levelBg = { info: "", success: "bg-emerald-500/5", warning: "bg-amber-500/5", error: "bg-red-500/5" };
+  const levelColor = { info: "text-cream-200", success: "text-emerald-400", warning: "text-amber-300", error: "text-rose-300" };
+  const levelBg = { info: "", success: "bg-emerald-500/10", warning: "bg-amber-500/10", error: "bg-rose-500/15" };
 
   const stats = isDemo
     ? { applied: demoLogs.filter(l => l.message.includes("SUBMITTED")).length, skipped: demoLogs.filter(l => l.message.includes("Skipping")).length, failed: 0 }
@@ -481,51 +588,53 @@ const SessionMonitor = ({ sessionId, onClose }) => {
     : (session?.status || "running");
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div className="bg-zinc-900 border border-zinc-700/60 rounded-3xl w-full max-w-2xl h-[80vh] flex flex-col shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-charcoal-950/70 backdrop-blur-sm">
+      <div className="bg-charcoal-900 border border-charcoal-700 rounded-3xl w-full max-w-2xl h-[80vh] flex flex-col shadow-2xl text-cream-100">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-800">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-charcoal-800">
           <div className="flex items-center gap-3">
-            <div className={`w-2.5 h-2.5 rounded-full ${status === "running" ? "bg-emerald-400 animate-pulse" : status === "completed" ? "bg-blue-400" : "bg-red-400"}`} />
-            <h2 className="font-bold text-white">Bot Running</h2>
-            <Badge color={status === "running" ? "green" : status === "completed" ? "blue" : "red"}>
+            <div className={`w-2.5 h-2.5 rounded-full ${status === "running" ? "bg-emerald-400 animate-pulse" : status === "completed" ? "bg-rose-300" : "bg-rose-500"}`} />
+            <h2 className="font-bold text-cream-50">Bot Running</h2>
+            <Badge color={status === "running" ? "green" : status === "completed" ? "burgundy" : "red"}>
               {status}
             </Badge>
           </div>
-          <button onClick={onClose} className="text-zinc-500 hover:text-white transition-colors">
+          <button onClick={onClose} className="text-charcoal-400 hover:text-white transition-colors">
             <Icon name="x" size={20} />
           </button>
         </div>
 
         {/* Stats */}
-        <div className="grid grid-cols-3 gap-3 px-6 py-4 border-b border-zinc-800">
+        <div className="grid grid-cols-3 gap-3 px-6 py-4 border-b border-charcoal-800">
           <div className="text-center p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-            <div className="text-xl font-bold text-emerald-400">{stats.applied}</div>
-            <div className="text-xs text-zinc-500 mt-0.5">Applied</div>
+            <div className="text-xl font-bold text-emerald-400">
+              {stats.applied} <span className="text-sm font-normal text-emerald-400/70">/ {session?.target_applications || session?.max_jobs || 50}</span>
+            </div>
+            <div className="text-xs text-charcoal-400 mt-0.5">Applied</div>
           </div>
           <div className="text-center p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl">
             <div className="text-xl font-bold text-amber-400">{stats.skipped}</div>
-            <div className="text-xs text-zinc-500 mt-0.5">Skipped</div>
+            <div className="text-xs text-charcoal-400 mt-0.5">Skipped</div>
           </div>
-          <div className="text-center p-3 bg-red-500/10 border border-red-500/20 rounded-xl">
-            <div className="text-xl font-bold text-red-400">{stats.failed}</div>
-            <div className="text-xs text-zinc-500 mt-0.5">Failed</div>
+          <div className="text-center p-3 bg-rose-500/10 border border-rose-500/20 rounded-xl">
+            <div className="text-xl font-bold text-rose-300">{stats.failed}</div>
+            <div className="text-xs text-charcoal-400 mt-0.5">Failed</div>
           </div>
         </div>
 
         {/* Logs */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-1 font-mono text-xs">
+        <div className="flex-1 overflow-y-auto p-4 space-y-1 font-mono text-xs bg-charcoal-950/80">
           {logs.map((log, i) => (
             <div key={i} className={`flex gap-3 px-3 py-1.5 rounded-lg ${levelBg[log.level] || ""}`}>
-              <span className="text-zinc-700 shrink-0">{new Date(log.timestamp).toLocaleTimeString()}</span>
-              <span className={levelColor[log.level] || "text-zinc-400"}>{log.message}</span>
+              <span className="text-charcoal-500 shrink-0">{new Date(log.timestamp).toLocaleTimeString()}</span>
+              <span className={levelColor[log.level] || "text-cream-200"}>{log.message}</span>
             </div>
           ))}
           <div ref={logsEndRef} />
         </div>
 
-        <div className="border-t border-zinc-800 px-6 py-4">
-          <button onClick={onClose} className="w-full py-2.5 rounded-xl border border-zinc-700 text-zinc-400 hover:text-white hover:border-zinc-600 text-sm font-medium transition-all">
+        <div className="border-t border-charcoal-800 px-6 py-4">
+          <button onClick={onClose} className="w-full py-2.5 rounded-xl border border-charcoal-700 text-charcoal-300 hover:text-white hover:border-charcoal-600 bg-charcoal-800 text-sm font-medium transition-all">
             {status === "running" ? "Minimize (bot continues)" : "Close"}
           </button>
         </div>
@@ -544,6 +653,15 @@ export default function App() {
   const [editProfile, setEditProfile] = useState(null);
   const [activeSession, setActiveSession] = useState(null);
   const [backendOk, setBackendOk] = useState(null);
+  const [apiError, setApiError] = useState(null);
+
+  useEffect(() => {
+    const handleApiError = (e) => {
+      if (e.detail) setApiError(e.detail);
+    };
+    window.addEventListener("api-error", handleApiError);
+    return () => window.removeEventListener("api-error", handleApiError);
+  }, []);
 
   const loadProfiles = useCallback(async () => {
     try {
@@ -588,52 +706,76 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-white" style={{ fontFamily: "'DM Sans', 'Inter', sans-serif" }}>
+    <div className="min-h-screen bg-cream-100 text-charcoal-900 selection:bg-burgundy-700 selection:text-white" style={{ fontFamily: "'DM Sans', 'Inter', sans-serif" }}>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700;800&family=DM+Mono:wght@400;500&display=swap');
         * { box-sizing: border-box; }
-        ::-webkit-scrollbar { width: 4px; height: 4px; }
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
         ::-webkit-scrollbar-track { background: transparent; }
-        ::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 99px; }
+        ::-webkit-scrollbar-thumb { background: #d9a6a8; border-radius: 99px; }
+        ::-webkit-scrollbar-thumb:hover { background: #762d42; }
         input[type=range] { height: 4px; border-radius: 99px; }
-        select option { background: #18181b; }
+        select option { background: #fdfbf9; color: #252323; }
       `}</style>
 
-      {/* Ambient glow */}
+      {/* Ambient glow matching Mingle's soft blush atmosphere */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden">
-        <div className="absolute top-0 left-1/3 w-96 h-96 bg-blue-600/8 rounded-full blur-3xl" />
-        <div className="absolute bottom-1/4 right-1/4 w-64 h-64 bg-violet-600/6 rounded-full blur-3xl" />
+        <div className="absolute top-0 left-1/3 w-[500px] h-[500px] bg-rose-soft/50 rounded-full blur-3xl pointer-events-none -z-10" />
+        <div className="absolute bottom-1/4 right-1/4 w-[400px] h-[400px] bg-burgundy-100/60 rounded-full blur-3xl pointer-events-none -z-10" />
       </div>
 
       <div className="relative max-w-4xl mx-auto px-4 py-8">
         {/* Header */}
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-600/30">
+            <div className="w-10 h-10 rounded-2xl bg-burgundy-700 text-white flex items-center justify-center shadow-md shadow-burgundy-700/20">
               <Icon name="linkedin" size={20} />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-white">LinkedInAuto</h1>
-              <p className="text-xs text-zinc-500">Easy Apply Automation</p>
+              <h1 className="text-xl font-bold tracking-tight text-burgundy-700">LinkedInAuto</h1>
+              <p className="text-xs text-charcoal-500">Easy Apply Automation</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border ${backendOk === true ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" : backendOk === false ? "bg-amber-500/10 border-amber-500/30 text-amber-400" : "bg-zinc-800 border-zinc-700 text-zinc-500"}`}>
-              <div className={`w-1.5 h-1.5 rounded-full ${backendOk === true ? "bg-emerald-400 animate-pulse" : backendOk === false ? "bg-amber-400" : "bg-zinc-600"}`} />
+            <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border ${backendOk === true ? "bg-emerald-50 border-emerald-200 text-emerald-800" : backendOk === false ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-cream-200 border-cream-300 text-charcoal-600"}`}>
+              <div className={`w-1.5 h-1.5 rounded-full ${backendOk === true ? "bg-emerald-600 animate-pulse" : backendOk === false ? "bg-amber-600" : "bg-charcoal-400"}`} />
               {backendOk === true ? "Backend Connected" : backendOk === false ? "Demo Mode" : "Checking..."}
             </div>
           </div>
         </div>
 
+        {/* Connection / Auth Error Banner */}
+        {apiError && (
+          <div className="mb-6 p-4 rounded-2xl bg-rose-50 border border-rose-200 shadow-sm flex items-center justify-between text-rose-950">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-xl bg-rose-100 flex items-center justify-center text-rose-700 shrink-0">
+                <Icon name="alert-triangle" size={16} />
+              </div>
+              <div>
+                <div className="font-bold text-xs uppercase tracking-wider text-rose-800">
+                  {apiError.status === 401 ? "Authentication Error (401)" : "Backend Communication Error"}
+                </div>
+                <div className="text-xs text-rose-800 mt-0.5">{apiError.message}</div>
+              </div>
+            </div>
+            <button
+              onClick={() => setApiError(null)}
+              className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-rose-200/70 hover:bg-rose-200 text-rose-900 transition-colors ml-4 shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Backend warning */}
         {backendOk === false && (
-          <div className="mb-6 p-4 bg-amber-500/10 border border-amber-500/20 rounded-2xl flex gap-3">
-            <Icon name="info" size={16} className="text-amber-400 mt-0.5 shrink-0" />
+          <div className="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-2xl flex gap-3 text-amber-900">
+            <Icon name="info" size={16} className="text-amber-700 mt-0.5 shrink-0" />
             <div>
-              <p className="text-sm text-amber-300 font-semibold">Running in Demo Mode</p>
-              <p className="text-xs text-amber-500/80 mt-1">
-                To use real automation, start the Python backend: <code className="bg-amber-500/10 px-1.5 py-0.5 rounded font-mono">cd backend && pip install -r requirements.txt && python server.py</code>
+              <p className="text-sm font-semibold">Running in Demo Mode</p>
+              <p className="text-xs text-amber-800/80 mt-1">
+                To use real automation, start the Python backend: <code className="bg-amber-100/70 px-1.5 py-0.5 rounded font-mono">cd backend && pip install -r requirements.txt && python server.py</code>
               </p>
             </div>
           </div>
@@ -641,17 +783,17 @@ export default function App() {
 
         {/* Stats Row */}
         <div className="grid grid-cols-4 gap-3 mb-8">
-          <Stat label="Profiles" value={profiles.length} icon="user" color="bg-blue-500/15 text-blue-400" />
-          <Stat label="Total Applied" value={sessions.reduce((a, s) => a + (s.stats?.applied || 0), 0)} icon="check" color="bg-emerald-500/15 text-emerald-400" />
-          <Stat label="Sessions Run" value={sessions.length} icon="activity" color="bg-violet-500/15 text-violet-400" />
-          <Stat label="Success Rate" value={sessions.length ? Math.round(sessions.reduce((a, s) => a + (s.stats?.applied || 0), 0) / Math.max(1, sessions.reduce((a, s) => a + (s.stats?.applied || 0) + (s.stats?.failed || 0), 0)) * 100) + "%" : "—"} icon="award" color="bg-amber-500/15 text-amber-400" />
+          <Stat label="Profiles" value={profiles.length} icon="user" color="bg-burgundy-50 text-burgundy-700 border border-burgundy-200/50" />
+          <Stat label="Total Applied" value={sessions.reduce((a, s) => a + (s.stats?.applied || 0), 0)} icon="check" color="bg-emerald-50 text-emerald-700 border border-emerald-200/60" />
+          <Stat label="Sessions Run" value={sessions.length} icon="activity" color="bg-rose-soft text-burgundy-800 border border-burgundy-200/60" />
+          <Stat label="Success Rate" value={sessions.length ? Math.round(sessions.reduce((a, s) => a + (s.stats?.applied || 0), 0) / Math.max(1, sessions.reduce((a, s) => a + (s.stats?.applied || 0) + (s.stats?.failed || 0), 0)) * 100) + "%" : "—"} icon="award" color="bg-amber-50 text-amber-700 border border-amber-200/60" />
         </div>
 
         {/* Tabs */}
-        <div className="flex gap-1 p-1 bg-zinc-800/60 border border-zinc-700/40 rounded-2xl mb-6 w-fit">
+        <div className="flex gap-1 p-1 bg-white/80 backdrop-blur border border-cream-300/80 rounded-2xl mb-6 w-fit shadow-xs">
           {tabs.map(t => (
             <button key={t.id} onClick={() => setTab(t.id)}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all ${tab === t.id ? "bg-zinc-700 text-white shadow-sm" : "text-zinc-500 hover:text-zinc-300"}`}>
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all ${tab === t.id ? "bg-burgundy-700 text-white shadow-sm" : "text-charcoal-600 hover:text-burgundy-700 hover:bg-cream-100"}`}>
               <Icon name={t.icon} size={15} />
               {t.label}
             </button>
@@ -661,17 +803,17 @@ export default function App() {
         {/* ── Launch Tab ── */}
         {tab === "launch" && (
           <div className="grid grid-cols-5 gap-4">
-            <div className="col-span-3 bg-zinc-900/80 border border-zinc-800 rounded-3xl p-6">
-              <h2 className="text-base font-bold text-white mb-5 flex items-center gap-2">
-                <Icon name="search" size={18} className="text-blue-400" />
+            <div className="col-span-3 bg-white border border-burgundy-200/60 rounded-3xl p-6 shadow-sm">
+              <h2 className="text-base font-bold text-charcoal-900 mb-5 flex items-center gap-2">
+                <Icon name="search" size={18} className="text-burgundy-700" />
                 Configure Job Search
               </h2>
               {profiles.length === 0 ? (
                 <div className="text-center py-12">
-                  <Icon name="user" size={32} className="text-zinc-700 mx-auto mb-3" />
-                  <p className="text-zinc-500 text-sm">Create a profile first to start applying</p>
+                  <Icon name="user" size={32} className="text-charcoal-400 mx-auto mb-3" />
+                  <p className="text-charcoal-500 text-sm">Create a profile first to start applying</p>
                   <button onClick={() => setTab("profiles")}
-                    className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-xl text-sm font-semibold text-white transition-colors">
+                    className="mt-4 px-4 py-2 bg-burgundy-700 hover:bg-burgundy-800 rounded-xl text-sm font-semibold text-white transition-colors shadow-sm">
                     Create Profile
                   </button>
                 </div>
@@ -681,9 +823,9 @@ export default function App() {
             </div>
 
             <div className="col-span-2 space-y-4">
-              <div className="bg-zinc-900/80 border border-zinc-800 rounded-3xl p-5">
-                <h3 className="text-sm font-bold text-zinc-300 mb-3 flex items-center gap-2">
-                  <Icon name="zap" size={15} className="text-amber-400" />
+              <div className="bg-white border border-burgundy-200/60 rounded-3xl p-5 shadow-sm">
+                <h3 className="text-sm font-bold text-charcoal-900 mb-3 flex items-center gap-2">
+                  <Icon name="zap" size={15} className="text-burgundy-700" />
                   How it works
                 </h3>
                 <div className="space-y-3">
@@ -696,22 +838,22 @@ export default function App() {
                     ["Submits applications", "Tracks success & failures"],
                   ].map(([title, desc], i) => (
                     <div key={i} className="flex gap-3">
-                      <div className="w-5 h-5 rounded-full bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-xs font-bold text-blue-400 shrink-0 mt-0.5">{i + 1}</div>
+                      <div className="w-5 h-5 rounded-full bg-burgundy-50 border border-burgundy-200 flex items-center justify-center text-xs font-bold text-burgundy-700 shrink-0 mt-0.5">{i + 1}</div>
                       <div>
-                        <p className="text-xs font-semibold text-zinc-300">{title}</p>
-                        <p className="text-xs text-zinc-600">{desc}</p>
+                        <p className="text-xs font-semibold text-charcoal-900">{title}</p>
+                        <p className="text-xs text-charcoal-500">{desc}</p>
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
 
-              <div className="bg-amber-500/8 border border-amber-500/20 rounded-3xl p-5">
+              <div className="bg-burgundy-50/70 border border-burgundy-200/80 rounded-3xl p-5">
                 <div className="flex gap-2">
-                  <Icon name="info" size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                  <Icon name="info" size={15} className="text-burgundy-700 shrink-0 mt-0.5" />
                   <div>
-                    <p className="text-xs font-bold text-amber-300 mb-1">Important Notice</p>
-                    <p className="text-xs text-amber-600/80 leading-relaxed">Use responsibly. LinkedIn may detect automation. Consider using a secondary account and applying in small batches.</p>
+                    <p className="text-xs font-bold text-burgundy-900 mb-1">Important Notice</p>
+                    <p className="text-xs text-charcoal-600 leading-relaxed">Use responsibly. LinkedIn may detect automation. Consider using a secondary account and applying in small batches.</p>
                   </div>
                 </div>
               </div>
@@ -723,33 +865,33 @@ export default function App() {
         {tab === "profiles" && (
           <div>
             <div className="flex items-center justify-between mb-5">
-              <h2 className="text-base font-bold text-white">Saved Profiles</h2>
+              <h2 className="text-base font-bold text-charcoal-900">Saved Profiles</h2>
               <button onClick={() => { setEditProfile(null); setShowProfileForm(true); }}
-                className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-xl text-sm font-semibold text-white transition-colors">
+                className="flex items-center gap-2 px-4 py-2 bg-burgundy-700 hover:bg-burgundy-800 rounded-xl text-sm font-semibold text-white transition-colors shadow-sm">
                 <Icon name="plus" size={16} />
                 Add Profile
               </button>
             </div>
 
             {profiles.length === 0 ? (
-              <div className="text-center py-20 bg-zinc-900/50 border border-zinc-800 rounded-3xl">
-                <Icon name="user" size={40} className="text-zinc-700 mx-auto mb-4" />
-                <p className="text-zinc-500">No profiles yet</p>
-                <p className="text-zinc-600 text-sm mt-1">Create one to start automating applications</p>
+              <div className="text-center py-20 bg-white border border-burgundy-200/60 rounded-3xl shadow-sm">
+                <Icon name="user" size={40} className="text-charcoal-400 mx-auto mb-4" />
+                <p className="text-charcoal-600 font-medium">No profiles yet</p>
+                <p className="text-charcoal-400 text-sm mt-1">Create one to start automating applications</p>
               </div>
             ) : (
               <div className="grid gap-3">
                 {profiles.map(p => (
-                  <div key={p.id} className="bg-zinc-900/80 border border-zinc-800 hover:border-zinc-700 rounded-2xl p-5 flex items-center justify-between transition-colors group">
+                  <div key={p.id} className="bg-white border border-burgundy-200/60 hover:border-burgundy-300 rounded-2xl p-5 flex items-center justify-between transition-all shadow-xs hover:shadow-md group">
                     <div className="flex items-center gap-4">
-                      <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center text-lg font-bold">
+                      <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-burgundy-700 to-burgundy-900 text-white flex items-center justify-center text-lg font-bold shadow-xs">
                         {(p.first_name?.[0] || "?").toUpperCase()}
                       </div>
                       <div>
-                        <p className="font-semibold text-white">{p.first_name} {p.last_name}</p>
-                        <p className="text-sm text-zinc-500">{p.email}</p>
+                        <p className="font-semibold text-charcoal-900">{p.first_name} {p.last_name}</p>
+                        <p className="text-sm text-charcoal-500">{p.email}</p>
                         <div className="flex gap-2 mt-1.5">
-                          {p.experience_level && <Badge color="blue">{p.experience_level}</Badge>}
+                          {p.experience_level && <Badge color="burgundy">{p.experience_level}</Badge>}
                           {p.city && <Badge color="gray">{p.city}</Badge>}
                           {p.resume_name && <Badge color="green"><Icon name="file" size={10} />{p.resume_name}</Badge>}
                         </div>
@@ -757,7 +899,7 @@ export default function App() {
                     </div>
                     <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                       <button onClick={() => { setEditProfile(p); setShowProfileForm(true); }}
-                        className="p-2 rounded-xl hover:bg-zinc-700 text-zinc-500 hover:text-white transition-all">
+                        className="p-2 rounded-xl hover:bg-burgundy-50 text-charcoal-500 hover:text-burgundy-700 transition-all">
                         <Icon name="edit" size={16} />
                       </button>
                       <button onClick={async () => {
@@ -765,7 +907,7 @@ export default function App() {
                           try { await api.deleteProfile(p.id); } catch { }
                           loadProfiles();
                         }
-                      }} className="p-2 rounded-xl hover:bg-red-500/10 text-zinc-500 hover:text-red-400 transition-all">
+                      }} className="p-2 rounded-xl hover:bg-rose-50 text-charcoal-500 hover:text-rose-600 transition-all">
                         <Icon name="trash" size={16} />
                       </button>
                     </div>
@@ -780,50 +922,50 @@ export default function App() {
         {tab === "history" && (
           <div>
             <div className="flex items-center justify-between mb-5">
-              <h2 className="text-base font-bold text-white">Application History</h2>
-              <button onClick={loadSessions} className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-zinc-400 hover:text-white border border-zinc-700 hover:border-zinc-600 rounded-xl transition-all">
+              <h2 className="text-base font-bold text-charcoal-900">Application History</h2>
+              <button onClick={loadSessions} className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-charcoal-600 hover:text-burgundy-700 bg-white border border-cream-300 hover:border-burgundy-300 rounded-xl transition-all shadow-xs">
                 <Icon name="activity" size={13} />
                 Refresh
               </button>
             </div>
 
             {sessions.length === 0 ? (
-              <div className="text-center py-20 bg-zinc-900/50 border border-zinc-800 rounded-3xl">
-                <Icon name="activity" size={40} className="text-zinc-700 mx-auto mb-4" />
-                <p className="text-zinc-500">No sessions yet</p>
+              <div className="text-center py-20 bg-white border border-burgundy-200/60 rounded-3xl shadow-sm">
+                <Icon name="activity" size={40} className="text-charcoal-400 mx-auto mb-4" />
+                <p className="text-charcoal-500 font-medium">No sessions yet</p>
               </div>
             ) : (
               <div className="space-y-3">
                 {sessions.map(s => (
-                  <div key={s.id} className="bg-zinc-900/80 border border-zinc-800 rounded-2xl p-5">
+                  <div key={s.id} className="bg-white border border-burgundy-200/60 rounded-2xl p-5 shadow-xs">
                     <div className="flex items-center justify-between mb-3">
                       <div className="flex items-center gap-3">
-                        <Badge color={s.status === "completed" ? "green" : s.status === "running" ? "blue" : "red"}>
-                          <div className={`w-1.5 h-1.5 rounded-full ${s.status === "running" ? "bg-blue-400 animate-pulse" : "bg-current"}`} />
+                        <Badge color={s.status === "completed" ? "green" : s.status === "running" ? "burgundy" : "red"}>
+                          <div className={`w-1.5 h-1.5 rounded-full ${s.status === "running" ? "bg-burgundy-700 animate-pulse" : "bg-current"}`} />
                           {s.status}
                         </Badge>
-                        <span className="font-semibold text-white">{s.job_title}</span>
-                        {s.location && <span className="text-zinc-500 text-sm flex items-center gap-1"><Icon name="map" size={12} />{s.location}</span>}
+                        <span className="font-semibold text-charcoal-900">{s.job_title}</span>
+                        {s.location && <span className="text-charcoal-500 text-sm flex items-center gap-1"><Icon name="map" size={12} />{s.location}</span>}
                       </div>
-                      <span className="text-xs text-zinc-600">
+                      <span className="text-xs text-charcoal-400">
                         {s.started_at ? new Date(s.started_at).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : ""}
                       </span>
                     </div>
                     <div className="flex gap-4">
                       <div className="flex items-center gap-1.5 text-sm">
-                        <div className="w-2 h-2 rounded-full bg-emerald-400" />
-                        <span className="text-emerald-400 font-bold">{s.stats?.applied || 0}</span>
-                        <span className="text-zinc-600">applied</span>
+                        <div className="w-2 h-2 rounded-full bg-emerald-600" />
+                        <span className="text-emerald-700 font-bold">{s.stats?.applied || 0}</span>
+                        <span className="text-charcoal-500">applied</span>
                       </div>
                       <div className="flex items-center gap-1.5 text-sm">
-                        <div className="w-2 h-2 rounded-full bg-amber-400" />
-                        <span className="text-amber-400 font-bold">{s.stats?.skipped || 0}</span>
-                        <span className="text-zinc-600">skipped</span>
+                        <div className="w-2 h-2 rounded-full bg-amber-500" />
+                        <span className="text-amber-700 font-bold">{s.stats?.skipped || 0}</span>
+                        <span className="text-charcoal-500">skipped</span>
                       </div>
                       <div className="flex items-center gap-1.5 text-sm">
-                        <div className="w-2 h-2 rounded-full bg-red-400" />
-                        <span className="text-red-400 font-bold">{s.stats?.failed || 0}</span>
-                        <span className="text-zinc-600">failed</span>
+                        <div className="w-2 h-2 rounded-full bg-rose-500" />
+                        <span className="text-rose-700 font-bold">{s.stats?.failed || 0}</span>
+                        <span className="text-charcoal-500">failed</span>
                       </div>
                     </div>
                   </div>
