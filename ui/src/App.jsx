@@ -42,13 +42,18 @@ const Icon = ({ name, size = 18, className = "" }) => {
 const RAW_API_URL = (import.meta.env?.VITE_API_URL || "").trim() || "http://localhost:5001";
 
 // Normalize URL: ensure it points to /api without double slashes
-const API_BASE = RAW_API_URL.replace(/\/+$/, "") + (RAW_API_URL.endsWith("/api") ? "" : "/api");
+const ROOT_BASE = RAW_API_URL.replace(/\/+$/, "").replace(/\/api$/, "");
+const API_BASE = `${ROOT_BASE}/api`;
 
 const getAuthToken = () => sessionStorage.getItem("auth_token") || "";
 const setAuthToken = (token) => {
   if (token) sessionStorage.setItem("auth_token", token);
   else sessionStorage.removeItem("auth_token");
 };
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const isNetworkError = (err) =>
+  err?.name === "TypeError" || /fetch|network|load failed/i.test(err?.message || "");
 
 const request = async (endpoint, options = {}) => {
   const url = `${API_BASE}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
@@ -59,49 +64,80 @@ const request = async (endpoint, options = {}) => {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  try {
-    const res = await fetch(url, { ...options, headers });
-    if (res.status === 401 && !endpoint.includes("/auth/login")) {
-      setAuthToken(null);
-      const errEvt = new CustomEvent("auth-unauthorized", {
-        detail: {
-          status: 401,
-          message: "Unauthorized: Session expired or invalid. Please re-enter your PIN."
+  const method = (options.method || "GET").toUpperCase();
+  const canRetry = options.retry ?? (method === "GET" || endpoint === "/auth/login");
+  const retryDelays = canRetry ? [1500, 3000] : [];
+
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      const res = await fetch(url, { ...options, headers });
+      if (res.status === 401 && !endpoint.includes("/auth/login")) {
+        setAuthToken(null);
+        window.dispatchEvent(new CustomEvent("auth-unauthorized", {
+          detail: {
+            status: 401,
+            message: "Unauthorized: Session expired or invalid. Please re-enter your PIN."
+          }
+        }));
+        const err = new Error("Unauthorized: Session expired");
+        err.status = 401;
+        throw err;
+      }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        const msg = errData.error || `HTTP ${res.status}: ${res.statusText}`;
+        const err = new Error(msg);
+        err.status = res.status;
+        err.data = errData;
+        if (!endpoint.includes("/auth/login")) {
+          window.dispatchEvent(new CustomEvent("api-error", { detail: { status: res.status, message: msg } }));
         }
-      });
-      window.dispatchEvent(errEvt);
-      const err = new Error("Unauthorized: Session expired");
-      err.status = 401;
-      throw err;
-    }
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      const msg = errData.error || `HTTP ${res.status}: ${res.statusText}`;
-      const err = new Error(msg);
-      err.status = res.status;
-      err.data = errData;
-      if (!endpoint.includes("/auth/login")) {
-        const errEvt = new CustomEvent("api-error", { detail: { status: res.status, message: msg } });
-        window.dispatchEvent(errEvt);
+        throw err;
+      }
+      window.dispatchEvent(new CustomEvent("api-recovered"));
+      return await res.json();
+    } catch (err) {
+      if (isNetworkError(err)) {
+        if (attempt < retryDelays.length) {
+          await sleep(retryDelays[attempt]);
+          continue;
+        }
+        if (!options.silent) {
+          window.dispatchEvent(new CustomEvent("api-error", {
+            detail: {
+              status: 0,
+              message: `Backend unreachable at ${RAW_API_URL}. Is the server or Tailscale Funnel running?`
+            }
+          }));
+        }
       }
       throw err;
     }
-    return await res.json();
-  } catch (err) {
-    if (err.name === "TypeError" || err.message?.includes("fetch")) {
-      const errEvt = new CustomEvent("api-error", {
-        detail: {
-          status: 0,
-          message: `Backend unreachable at ${RAW_API_URL}. Is the server or Tailscale Funnel running?`
-        }
-      });
-      window.dispatchEvent(errEvt);
+  }
+};
+
+const checkHealthWithRetry = async () => {
+  const retryDelays = [1500, 3000];
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      const res = await fetch(`${ROOT_BASE}/health`);
+      if (res.ok) {
+        window.dispatchEvent(new CustomEvent("api-recovered"));
+        return await res.json();
+      }
+      throw new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      if (attempt < retryDelays.length) {
+        await sleep(retryDelays[attempt]);
+        continue;
+      }
+      throw err;
     }
-    throw err;
   }
 };
 
 const api = {
+  checkHealth: checkHealthWithRetry,
   login: (pin) => request("/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -584,14 +620,29 @@ const SessionMonitor = ({ sessionId, onClose }) => {
   // Real mode polling
   useEffect(() => {
     if (isDemo) return;
+    let cancelled = false;
+    let timerId = null;
+
     const poll = async () => {
+      if (cancelled) return;
       try {
         const s = await api.getSession(sessionId);
+        if (cancelled) return;
         setSession(s);
-        if (s.status === "running") setTimeout(poll, 2000);
-      } catch { setTimeout(poll, 3000); }
+        if (s.status === "running") {
+          timerId = setTimeout(poll, 2000);
+        }
+      } catch (err) {
+        if (cancelled || err?.status === 401) return;
+        timerId = setTimeout(poll, 3000);
+      }
     };
+
     poll();
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
   }, [sessionId, isDemo]);
 
   const logs = isDemo ? demoLogs : (session?.logs || []);
@@ -898,10 +949,23 @@ export default function App() {
 
   useEffect(() => {
     const handleApiError = (e) => {
-      if (e.detail) setApiError(e.detail);
+      if (e.detail) {
+        setApiError(e.detail);
+        if (e.detail.status === 0) {
+          setBackendOk(false);
+        }
+      }
+    };
+    const handleApiRecovered = () => {
+      setApiError(null);
+      setBackendOk(true);
     };
     window.addEventListener("api-error", handleApiError);
-    return () => window.removeEventListener("api-error", handleApiError);
+    window.addEventListener("api-recovered", handleApiRecovered);
+    return () => {
+      window.removeEventListener("api-error", handleApiError);
+      window.removeEventListener("api-recovered", handleApiRecovered);
+    };
   }, []);
 
   const loadProfiles = useCallback(async () => {
@@ -959,6 +1023,8 @@ export default function App() {
   useEffect(() => {
     const handleAuthUnauthorized = () => {
       setAuthToken(null);
+      setApiError(null);
+      setActiveSession(null);
       setIsAuthenticated(false);
     };
     window.addEventListener("auth-unauthorized", handleAuthUnauthorized);
@@ -975,6 +1041,8 @@ export default function App() {
       if (timeoutId) clearTimeout(timeoutId);
       timeoutId = setTimeout(() => {
         setAuthToken(null);
+        setApiError(null);
+        setActiveSession(null);
         setIsAuthenticated(false);
       }, INACTIVITY_MS);
     };
@@ -991,9 +1059,52 @@ export default function App() {
 
   useEffect(() => {
     if (isAuthenticated) {
+      setApiError(null);
       loadProfiles();
       loadSessions();
     }
+  }, [isAuthenticated, loadProfiles, loadSessions]);
+
+  // Re-verify backend health on laptop wake / tab focus / network reconnect
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    let checking = false;
+    const verifyConnection = async () => {
+      if (checking || document.visibilityState === "hidden") return;
+      checking = true;
+      try {
+        await api.checkHealth();
+        setApiError(null);
+        setBackendOk((prev) => {
+          if (prev === false) {
+            loadProfiles();
+            loadSessions();
+          }
+          return true;
+        });
+      } catch {
+        setBackendOk(false);
+      } finally {
+        checking = false;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        verifyConnection();
+      }
+    };
+
+    window.addEventListener("online", verifyConnection);
+    window.addEventListener("focus", verifyConnection);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      window.removeEventListener("online", verifyConnection);
+      window.removeEventListener("focus", verifyConnection);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [isAuthenticated, loadProfiles, loadSessions]);
 
   const handleLock = async () => {
@@ -1001,6 +1112,8 @@ export default function App() {
       await api.logout();
     } catch {}
     setAuthToken(null);
+    setApiError(null);
+    setActiveSession(null);
     setIsAuthenticated(false);
   };
 

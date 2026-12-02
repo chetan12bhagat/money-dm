@@ -5,15 +5,22 @@ cd "$DIR"
 
 PLIST_NAME="com.linkedin-automator.plist"
 PLIST_SRC="$DIR/$PLIST_NAME"
+TS_PLIST_NAME="com.linkedin-automator.tailscale.plist"
+TS_PLIST_SRC="$DIR/$TS_PLIST_NAME"
+
 TARGET_DIR="$HOME/Library/LaunchAgents"
 TARGET_PLIST="$TARGET_DIR/$PLIST_NAME"
+TS_TARGET_PLIST="$TARGET_DIR/$TS_PLIST_NAME"
+TS_DATA_DIR="$HOME/.tailscale-data"
 
-echo "📦 Installing LinkedIn Automator launchd service..."
+echo "📦 Installing LinkedIn Automator launchd services..."
 
-mkdir -p "$TARGET_DIR"
-chmod +x "$DIR/run_backend.sh"
+mkdir -p "$TARGET_DIR" "$TS_DATA_DIR"
+chmod +x "$DIR/run_backend.sh" "$DIR/run_tailscale.sh"
+cp "$DIR/run_tailscale.sh" "$TS_DATA_DIR/run_tailscale.sh"
+chmod +x "$TS_DATA_DIR/run_tailscale.sh"
 
-# Update paths in plist dynamically
+# Update paths in backend plist dynamically
 cat <<EOF > "$PLIST_SRC"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -48,14 +55,52 @@ cat <<EOF > "$PLIST_SRC"
 </plist>
 EOF
 
-# Unload previous service if loaded
+# Update paths in tailscale plist dynamically
+cat <<EOF > "$TS_PLIST_SRC"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.linkedin-automator.tailscale</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>$TS_DATA_DIR/run_tailscale.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>$HOME</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>$TS_DATA_DIR/tailscaled.log</string>
+    <key>StandardErrorPath</key>
+    <string>$TS_DATA_DIR/tailscaled.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>$HOME</string>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
+EOF
+
+# Unload previous services if loaded
 launchctl bootout "gui/$(id -u)/com.linkedin-automator" 2>/dev/null || launchctl unload "$TARGET_PLIST" 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/com.linkedin-automator.tailscale" 2>/dev/null || launchctl unload "$TS_TARGET_PLIST" 2>/dev/null || true
 
-# Copy plist to LaunchAgents
+# Copy plists to LaunchAgents
 cp "$PLIST_SRC" "$TARGET_PLIST"
+cp "$TS_PLIST_SRC" "$TS_TARGET_PLIST"
 
-# Load the service
+# Load the services
 launchctl bootstrap "gui/$(id -u)" "$TARGET_PLIST" 2>/dev/null || launchctl load "$TARGET_PLIST" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$TS_TARGET_PLIST" 2>/dev/null || launchctl load "$TS_TARGET_PLIST" 2>/dev/null || true
 
-echo "✅ Service com.linkedin-automator installed at $TARGET_PLIST"
-echo "📄 Logs: $DIR/backend_service.log"
+echo "✅ Services installed:"
+echo "   - $TARGET_PLIST (logs: $DIR/backend_service.log)"
+echo "   - $TS_TARGET_PLIST (logs: $TS_DATA_DIR/tailscaled.log)"
