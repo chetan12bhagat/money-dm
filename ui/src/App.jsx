@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import OutreachPanel from "./OutreachPanel.jsx";
 
 // ─── Icons (inline SVG) ───────────────────────────────────────────────────────
 const Icon = ({ name, size = 18, className = "" }) => {
@@ -1120,6 +1121,7 @@ export default function App() {
   const tabs = [
     { id: "launch", label: "Launch Bot", icon: "zap" },
     { id: "profiles", label: "Profiles", icon: "user" },
+    { id: "outreach", label: "Outreach", icon: "send" },
     { id: "history", label: "History", icon: "activity" },
   ];
 
@@ -1297,6 +1299,11 @@ export default function App() {
               </div>
             </div>
           </div>
+        )}
+
+        {/* ── Outreach Tab ── */}
+        {activeTab === "outreach" && (
+          <OutreachPanel apiRequest={request} selectedProfileId={selectedProfileId} />
         )}
 
         {/* ── Profiles Tab ── */}

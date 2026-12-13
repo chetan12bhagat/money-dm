@@ -558,6 +558,79 @@ def serve_ui(path):
     return jsonify({"status": "LinkedIn Bot API Running"})
 
 
+# ─── Recruiter Outreach Endpoints ─────────────────────────────────────────────
+
+from outreach_store import (
+    load_outreach,
+    update_outreach_record,
+    get_outreach_stats,
+)
+
+
+@app.route("/api/outreach", methods=["GET"])
+def list_outreach():
+    records = load_outreach()
+    status_filter = request.args.get("status", "").strip().lower()
+    company_filter = request.args.get("company", "").strip().lower()
+    profile_filter = request.args.get("profile_id", "").strip()
+    if status_filter:
+        records = [r for r in records if (r.get("status") or "").lower() == status_filter]
+    if company_filter:
+        records = [r for r in records if company_filter in (r.get("company") or "").lower()]
+    if profile_filter:
+        records = [r for r in records if r.get("profile_id") == profile_filter]
+    return jsonify({"records": records, "stats": get_outreach_stats()})
+
+
+@app.route("/api/outreach/<record_id>/approve", methods=["POST"])
+def approve_outreach(record_id):
+    updated = update_outreach_record(
+        record_id,
+        {"status": "approved", "reason": "Approved by user for sending"},
+    )
+    if not updated:
+        return jsonify({"error": "Outreach record not found"}), 404
+    return jsonify(updated)
+
+
+@app.route("/api/outreach/<record_id>/skip", methods=["POST"])
+def skip_outreach(record_id):
+    updated = update_outreach_record(
+        record_id,
+        {"status": "skipped", "reason": "Skipped by user"},
+    )
+    if not updated:
+        return jsonify({"error": "Outreach record not found"}), 404
+    return jsonify(updated)
+
+
+@app.route("/api/outreach/settings", methods=["GET", "PUT"])
+def outreach_settings():
+    profiles = load_profiles()
+    profile_id = request.args.get("profile_id") or (request.json or {}).get("profile_id") if request.is_json else request.args.get("profile_id")
+    target = next((p for p in profiles if p.get("id") == profile_id), profiles[0] if profiles else None)
+    if not target:
+        return jsonify({"error": "No profile found"}), 404
+
+    if request.method == "GET":
+        return jsonify({
+            "profile_id": target.get("id"),
+            "outreach_enabled": target.get("outreach_enabled", False),
+            "outreach_mode": target.get("outreach_mode", "dry_run"),
+            "portfolio_url": target.get("portfolio_url", ""),
+            "outreach_resume_path": target.get("outreach_resume_path", ""),
+            "outreach_target_roles": target.get("outreach_target_roles", []),
+            "message_templates": target.get("message_templates", {}),
+        })
+
+    data = request.json or {}
+    for key in ["outreach_enabled", "outreach_mode", "portfolio_url", "outreach_resume_path", "outreach_target_roles", "message_templates"]:
+        if key in data:
+            target[key] = data[key]
+    save_profiles(profiles)
+    return jsonify({"status": "saved", "profile_id": target.get("id")})
+
+
 # ─── Graceful Shutdown Handlers ──────────────────────────────────────────────
 
 def handle_shutdown(signum, frame):

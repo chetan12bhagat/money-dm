@@ -43,7 +43,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-class LinkedInBot:
+from outreach_bot import RecruiterOutreachMixin
+from outreach_store import get_outreach_stats
+
+class LinkedInBot(RecruiterOutreachMixin):
     def __init__(self, profile: dict, status_callback=None):
         self.profile = profile
         self.filters = {}
@@ -2117,6 +2120,11 @@ class LinkedInBot:
                         if applied_successfully:
                             applications_since_pause += 1
                             self.emit(f"🎯 Progress: {len(self.applied_jobs)}/{target_apps} applications submitted!")
+                            last_job = self.applied_jobs[-1] if self.applied_jobs else {}
+                            self.run_outreach_for_job(jid, last_job.get("company", ""), last_job.get("title", ""), filters)
+                        elif self.skipped_jobs and self.skipped_jobs[-1].get("id") == jid and self.skipped_jobs[-1].get("reason") == "Already applied":
+                            last_skip = self.skipped_jobs[-1]
+                            self.run_outreach_for_job(jid, last_skip.get("company", ""), last_skip.get("title", ""), filters)
 
                         if len(self.applied_jobs) >= self.max_applications_per_run:
                             self.emit(f"🛑 Reached run safety cap of {self.max_applications_per_run} applications.", "warning")
@@ -2170,6 +2178,7 @@ class LinkedInBot:
             "applied_jobs": self.applied_jobs,
             "failed_jobs": self.failed_jobs,
             "skipped_jobs": self.skipped_jobs,
+            "outreach": get_outreach_stats(),
         }
 
 

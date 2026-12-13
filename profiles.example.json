@@ -19,6 +19,23 @@
     "headline": "Full Stack Developer",
     "summary": "Passionate developer building scalable web applications.",
     "resume_path": "",
-    "resume_name": ""
+    "resume_name": "",
+    "portfolio_url": "https://johndoe.dev",
+    "outreach_resume_path": "",
+    "outreach_enabled": false,
+    "outreach_mode": "dry_run",
+    "outreach_target_roles": ["Full Stack Developer", "Software Engineer"],
+    "message_templates": {
+      "connection_notes": [
+        "Hi {first_name}, I'm looking for {role} opportunities at {company}. I've applied and would value a chance to connect. Portfolio: {portfolio_url}",
+        "Hello {first_name}, I recently applied for the {role} role at {company} and would love to connect. You can view my work at {portfolio_url}.",
+        "Hi {first_name}, I'm a {role} with {years_experience} yrs experience interested in {company}. Applied on LinkedIn—would love to connect! {portfolio_url}"
+      ],
+      "dms": [
+        "Hi {first_name},\n\nThanks for connecting. I'm {my_name}, a {role} with {years_experience} years of experience in {skills}. I'm looking for a {role} opportunity at {company} and have applied through LinkedIn. I've attached my resume for your reference, and my portfolio is here: {portfolio_url}\n\nIf there's a suitable opening or you could point me to the right person, I'd really appreciate it. Thank you for your time.\n\nBest regards,\n{my_name}",
+        "Hello {first_name},\n\nAppreciate you connecting! I'm {my_name} ({years_experience} yrs in {skills}) and I've applied for the {role} opening at {company}. I've attached my resume and you can check my portfolio at {portfolio_url}.\n\nWould love to be considered or pointed to the hiring team. Thanks!\n\nBest,\n{my_name}",
+        "Hi {first_name},\n\nThank you for accepting my connection request. I'm {my_name}, specializing in {skills} with {years_experience} years of experience. I've applied for {role} at {company} and attached my resume here (portfolio: {portfolio_url}).\n\nAny guidance or referral to the right person would mean a lot. Thank you!\n\nRegards,\n{my_name}"
+      ]
+    }
   }
 ]
