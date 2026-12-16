@@ -631,6 +631,76 @@ def outreach_settings():
     return jsonify({"status": "saved", "profile_id": target.get("id")})
 
 
+@app.route("/api/outreach/start", methods=["POST"])
+def start_outreach_bot():
+    global active_bot_instance
+    if active_bot_instance and not getattr(active_bot_instance, "stopped", True):
+        return jsonify({"error": "A bot is already running. Stop it first."}), 409
+
+    data = request.json or {}
+    profile_id = data.get("profile_id")
+    profiles = load_profiles()
+    profile = next((p for p in profiles if p.get("id") == profile_id), profiles[0] if profiles else None)
+    if not profile:
+        return jsonify({"error": "Profile not found"}), 404
+
+    # Ensure outreach is enabled for standalone run
+    profile_copy = dict(profile)
+    profile_copy["outreach_enabled"] = True
+
+    job_titles = data.get("job_titles") or profile_copy.get("outreach_target_roles") or ["Software Engineer"]
+    if isinstance(job_titles, str):
+        job_titles = [t.strip() for t in job_titles.split(",") if t.strip()]
+    location = data.get("location") or "India"
+    filters = data.get("filters") or {}
+
+    session_id = str(uuid.uuid4())[:8]
+    save_session(session_id, {
+        "id": session_id,
+        "profile_id": profile_copy.get("id"),
+        "status": "running",
+        "type": "outreach",
+        "logs": [],
+        "started_at": datetime.now().isoformat(),
+    })
+
+    def run_outreach():
+        global active_bot_instance
+        from linkedin_bot import LinkedInBot
+        def status_callback(message, level="info"):
+            sess = get_session(session_id) or {"logs": []}
+            sess.setdefault("logs", []).append({"time": datetime.now().strftime("%H:%M:%S"), "level": level, "message": message})
+            save_session(session_id, sess)
+
+        bot = LinkedInBot(profile_copy, status_callback=status_callback)
+        active_bot_instance = bot
+        try:
+            stats = bot.run_standalone_outreach(job_titles, location=location, filters=filters)
+            sess = get_session(session_id) or {}
+            sess["status"] = "completed"
+            sess["stats"] = stats
+            save_session(session_id, sess)
+        except Exception as e:
+            sess = get_session(session_id) or {}
+            sess["status"] = "error"
+            sess["error"] = str(e)
+            save_session(session_id, sess)
+        finally:
+            active_bot_instance = None
+
+    threading.Thread(target=run_outreach, daemon=True).start()
+    return jsonify({"status": "started", "session_id": session_id})
+
+
+@app.route("/api/outreach/stop", methods=["POST"])
+def stop_outreach_bot():
+    global active_bot_instance
+    if active_bot_instance:
+        active_bot_instance.stopped = True
+        return jsonify({"status": "stopping"})
+    return jsonify({"status": "not_running"})
+
+
 # ─── Graceful Shutdown Handlers ──────────────────────────────────────────────
 
 def handle_shutdown(signum, frame):

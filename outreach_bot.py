@@ -510,3 +510,53 @@ class RecruiterOutreachMixin:
                     self.emit(f"{'✅' if ok else '❌'} Follow-up DM to {item.get('name')}: {reason}", "success" if ok else "error")
             except Exception as e:
                 self.emit(f"Follow-up check error for {item.get('name')}: {e}", "warning")
+
+    def run_standalone_outreach(self, job_titles: List[str], location: str = "India", filters: Optional[dict] = None):
+        """Run Recruiter Outreach & DMs independently of Easy Apply."""
+        filters = filters or {}
+        self.stopped = False
+        try:
+            self.emit("🚀 Starting standalone DM / Recruiter Outreach automation...", "info")
+            self.setup_driver()
+            if not self.login():
+                self.emit("❌ LinkedIn login failed. Stopping outreach.", "error")
+                return self.get_stats()
+
+            # 1. Check pending follow-ups first
+            self.check_pending_outreach_followups(filters)
+
+            # 2. Search jobs and run outreach per job
+            roles = [r.strip() for r in (job_titles or []) if r.strip()]
+            if not roles:
+                roles = self.profile.get("outreach_target_roles") or ["Software Engineer"]
+            max_jobs = int(filters.get("max_jobs_per_run") or 10)
+            processed = 0
+
+            for role_query in roles:
+                if self.stopped or processed >= max_jobs:
+                    break
+                self.emit(f"🔎 Searching jobs for '{role_query}' in '{location}'...", "info")
+                self.search_jobs(role_query, location, filters)
+                cards = self._fetch_cards()
+                for jid, card_el in cards:
+                    if self.stopped or processed >= max_jobs:
+                        break
+                    try:
+                        self._cursor_click(card_el)
+                        time.sleep(random.uniform(1.5, 2.5))
+                        title_el = self.driver.find_elements(By.CSS_SELECTOR, ".job-details-jobs-unified-top-card__job-title, h1")
+                        comp_el = self.driver.find_elements(By.CSS_SELECTOR, ".job-details-jobs-unified-top-card__company-name, .jobs-unified-top-card__company-name")
+                        job_title = title_el[0].text.strip() if title_el else role_query
+                        company = comp_el[0].text.strip() if comp_el else ""
+                        self.run_outreach_for_job(jid, company, job_title, filters)
+                        processed += 1
+                    except Exception as e:
+                        self.emit(f"Outreach job card error [{jid}]: {e}", "warning")
+
+            self.emit("🏁 Standalone DM / Recruiter Outreach complete!", "success")
+            return self.get_stats()
+        except Exception as e:
+            self.emit(f"💥 Standalone outreach error: {e}", "error")
+            return self.get_stats()
+        finally:
+            self.cleanup()

@@ -1302,8 +1302,8 @@ export default function App() {
         )}
 
         {/* ── Outreach Tab ── */}
-        {activeTab === "outreach" && (
-          <OutreachPanel apiRequest={request} selectedProfileId={selectedProfileId} />
+        {tab === "outreach" && (
+          <OutreachPanel apiRequest={request} selectedProfileId={profiles[0]?.id || ""} />
         )}
 
         {/* ── Profiles Tab ── */}

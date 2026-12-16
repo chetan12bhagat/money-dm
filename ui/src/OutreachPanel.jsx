@@ -16,6 +16,10 @@ export default function OutreachPanel({ apiRequest, selectedProfileId }) {
   const [stats, setStats] = useState({});
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+  const [targetRoles, setTargetRoles] = useState("Software Engineer, Full Stack Developer");
+  const [location, setLocation] = useState("India");
+  const [running, setRunning] = useState(false);
+  const [runMsg, setRunMsg] = useState("");
 
   const loadData = useCallback(async () => {
     try {
@@ -46,6 +50,7 @@ export default function OutreachPanel({ apiRequest, selectedProfileId }) {
     try {
       await apiRequest("/outreach/settings", {
         method: "PUT",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...settings, profile_id: selectedProfileId }),
       });
       setStatusMsg("Outreach settings saved.");
@@ -68,8 +73,93 @@ export default function OutreachPanel({ apiRequest, selectedProfileId }) {
   const notesText = (settings.message_templates?.connection_notes || []).join("\n---\n");
   const dmsText = (settings.message_templates?.dms || []).join("\n---\n");
 
+  const handleStartDM = async () => {
+    setRunning(true);
+    setRunMsg("Starting standalone DM / Recruiter Outreach...");
+    try {
+      const res = await apiRequest("/outreach/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profile_id: selectedProfileId,
+          job_titles: targetRoles,
+          location,
+          filters: caps,
+        }),
+      });
+      if (res && res.error) {
+        setRunMsg(res.error);
+        setRunning(false);
+      } else {
+        setRunMsg(`DM Automation started (Session: ${res?.session_id || "active"})`);
+      }
+    } catch (err) {
+      setRunMsg(`Failed to start: ${err.message}`);
+      setRunning(false);
+    }
+  };
+
+  const handleStopDM = async () => {
+    try {
+      await apiRequest("/outreach/stop", { method: "POST" });
+      setRunMsg("Stopping DM Automation...");
+    } catch (err) {
+      setRunMsg(`Stop error: ${err.message}`);
+    } finally {
+      setRunning(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-bold text-gray-900">DM Automation Runner</h2>
+            <p className="text-xs text-gray-500">
+              Run Recruiter Outreach &amp; DMs independently of Easy Apply.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            {!running ? (
+              <button
+                onClick={handleStartDM}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700"
+              >
+                Start DM Automation
+              </button>
+            ) : (
+              <button
+                onClick={handleStopDM}
+                className="px-4 py-2 rounded-lg bg-red-600 text-white text-sm font-semibold hover:bg-red-700"
+              >
+                Stop DM Automation
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">Target Roles (comma-separated)</label>
+            <input
+              type="text"
+              className="w-full border rounded-lg px-3 py-2 text-sm"
+              value={targetRoles}
+              onChange={(e) => setTargetRoles(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">Location</label>
+            <input
+              type="text"
+              className="w-full border rounded-lg px-3 py-2 text-sm"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+            />
+          </div>
+        </div>
+        {runMsg && <p className="text-xs font-medium text-blue-700">{runMsg}</p>}
+      </div>
       <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div>
